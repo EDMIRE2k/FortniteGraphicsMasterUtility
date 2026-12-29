@@ -175,9 +175,10 @@ public partial class MainWindow
     {
         _optimizerBusy = busy;
         GraphicsNav.IsEnabled = QualityNav.IsEnabled = ChangesNav.IsEnabled = RecoveryNav.IsEnabled = !busy;
-        AppearanceNav.IsEnabled = ConnectionButton.IsEnabled = !busy;
+        AppearanceNav.IsEnabled = UpdatesNav.IsEnabled = ConnectionButton.IsEnabled = !busy;
         OptimizerOptions.IsEnabled = OptimizerLowestCheck.IsEnabled = !busy;
         HeaderRefreshButton.IsEnabled = !busy;
+        RefreshUpdateAction();
         UpdateOptimizerButtons();
     }
     private void UpdateOptimizerButtons()

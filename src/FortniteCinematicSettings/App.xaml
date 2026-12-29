@@ -323,8 +323,10 @@
                                               ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}"
                                               ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"
                                               Margin="13,5,32,5" VerticalAlignment="Center" IsHitTestVisible="False"/>
-                            <TextBlock x:Name="Chevron" Text="&#xE70D;" Style="{StaticResource Icon}" HorizontalAlignment="Right" Margin="0,0,12,0" FontSize="11"/>
+                            <TextBlock x:Name="Chevron" Text="&#xE70D;" Style="{StaticResource Icon}" HorizontalAlignment="Right" Margin="0,0,12,0" FontSize="11" IsHitTestVisible="False"/>
+                            <!-- The Fluent toggle defaults to content sizing. This empty hit surface must cover the entire field. -->
                             <ToggleButton IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
+                                          OverridesDefaultStyle="True" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
                                           Focusable="False" ClickMode="Press" Cursor="Hand">
                                 <ToggleButton.Template><ControlTemplate TargetType="ToggleButton"><Border Background="Transparent"/></ControlTemplate></ToggleButton.Template>
                             </ToggleButton>

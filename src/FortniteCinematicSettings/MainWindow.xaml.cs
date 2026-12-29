@@ -87,6 +87,7 @@ public partial class MainWindow : Window
         ApplyTheme();
         LoadFile();
         InitializeOptimizer();
+        InitializeUpdates();
     }
 
     private RenderingMode? SelectedMode => PerformanceChoice.IsChecked == true ? RenderingMode.Performance :
@@ -280,6 +281,7 @@ public partial class MainWindow : Window
             _protectedPreset is not null && ProtectionChangedOnDisk ? "Apply to back up and lock the file." :
             rendererChanged ? "Restart Fortnite after applying." : "Automatic backup before applying.";
         DiscardButton.IsEnabled = HasUserEdits;
+        RefreshUpdateAction();
         ApplyButton.IsEnabled = _fileLoaded && HasChanges && (SelectedMode.HasValue || _plan.Count == 0);
         var text = new StringBuilder();
         foreach (var group in _plan.GroupBy(x => x.Section))
@@ -368,11 +370,11 @@ public partial class MainWindow : Window
         if (!_ready || sender is not RadioButton button) return;
         SwitchPage(button);
         OptimizerFooter.Visibility = Show(button == OptimizerNav);
-        Footer.Visibility = Show(button != OptimizerNav);
-        HeaderRefreshButton.Visibility = Show(button != AppearanceNav);
+        Footer.Visibility = Show(button != OptimizerNav && button != UpdatesNav);
+        HeaderRefreshButton.Visibility = Show(button != AppearanceNav && button != UpdatesNav);
         HeaderRefreshButton.ToolTip = button == OptimizerNav ? "Scan Windows and NVIDIA settings" : "Reload saved settings";
         System.Windows.Automation.AutomationProperties.SetName(HeaderRefreshButton, (string)HeaderRefreshButton.ToolTip);
-        PageTitle.Text = button == ChangesNav ? "Changes" : button.Content.ToString();
+        PageTitle.Text = button == ChangesNav ? "Changes" : button == UpdatesNav ? "Updates" : button.Content.ToString();
         if (button == ChangesNav) ChangesScroll.ScrollToTop();
         if (button == OptimizerNav) UpdateOptimizerButtons();
     }
@@ -408,7 +410,7 @@ public partial class MainWindow : Window
 
     private void WindowKeyDown(object sender, KeyEventArgs e)
     {
-        if (_optimizerBusy) return;
+        if (_optimizerBusy || _downloading) return;
         if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
         {
             QualityNav.IsChecked = true;
@@ -518,6 +520,7 @@ public partial class MainWindow : Window
 
     private void OnClosing(object? sender, CancelEventArgs e)
     {
+        if (_downloading) { e.Cancel = true; CancelUpdate(true); return; }
         if (_optimizerBusy) { e.Cancel = true; OptimizerStatus.Text = "Wait for the current optimizer operation to finish."; return; }
         if (!CanDiscard()) e.Cancel = true;
     }

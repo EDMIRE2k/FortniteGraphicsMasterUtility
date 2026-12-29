@@ -120,7 +120,8 @@ public partial class MainWindow
     {
         FrameworkElement next = button == QualityNav ? QualityPage :
             button == ChangesNav ? ChangesPage : button == OptimizerNav ? OptimizerPage :
-            button == RecoveryNav ? RecoveryPage : button == AppearanceNav ? AppearancePage : GraphicsPage;
+            button == RecoveryNav ? RecoveryPage : button == AppearanceNav ? AppearancePage :
+            button == UpdatesNav ? UpdatesPage : GraphicsPage;
         FrameworkElement? previous = _activePage;
         if (next == previous) return;
         _activePage = next;

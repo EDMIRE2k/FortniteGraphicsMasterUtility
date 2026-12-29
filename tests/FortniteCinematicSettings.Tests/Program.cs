@@ -16,6 +16,8 @@ internal static partial class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args is ["--replacement-test"]) return;
+        if (args is ["--hold-for-update-test"]) { Console.WriteLine("Ready"); Console.ReadLine(); return; }
         string temp = Path.Combine(Path.GetTempPath(), "FGMU-tests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(temp);
         try
@@ -23,6 +25,9 @@ internal static partial class Program
             TestSettings(temp);
             TestProtectedBackups(temp);
             TestBuildCheck(temp);
+            TestUpdates(temp).GetAwaiter().GetResult();
+            if (args.Contains("--update-probe")) ProbeRelease(temp).GetAwaiter().GetResult();
+            if (args.Contains("--portable-probe")) ProbeRunningReplacement();
             if (args.Contains("--build-probe")) ProbeBuild();
             _assertions += OptimizerTests.Run(temp);
             if (args.Contains("--optimizer-probe")) OptimizerTests.Probe();
@@ -184,8 +189,10 @@ internal static partial class Program
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
         app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
         if (quick) { TestNewUi(temp, output); app.Shutdown(); return; }
+        using var http = new System.Net.Http.HttpClient(new TestHandler(_ => TestRelease("v99.10.0", [1, 2, 3])));
         var window = new MainWindow(path, false, new IniSettingsService(() => false))
         {
+            Updater = new UpdateService(http),
             WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = 0, ShowActivated = false
         };
         app.MainWindow = window;
@@ -315,9 +322,14 @@ internal static partial class Program
             window.Width = 1180; window.Height = 860;
             byte[] before = File.ReadAllBytes(path);
             Get<Button>("OptimizerScanButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Get<Button>("CheckUpdatesButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(!Get<RadioButton>("UpdatesNav").IsEnabled && !Get<Button>("InstallUpdateButton").IsEnabled,
+                "Update restart blocked while optimizer scans");
             var until = DateTime.UtcNow.AddSeconds(60);
             while (!Get<Button>("OptimizerScanButton").IsEnabled && DateTime.UtcNow < until) Pump();
             Check(Get<Button>("OptimizerScanButton").IsEnabled, "Native optimizer scan completes");
+            Check(Get<RadioButton>("UpdatesNav").IsEnabled && Get<Button>("InstallUpdateButton").IsEnabled,
+                "Update restart re-enabled when scan completes");
             Check(Get<ProgressBar>("OptimizerProgressBar").Value == 100, "Native scan progress complete");
             Check(Get<TextBox>("OptimizerLog").Text.Contains("Fortnite configuration: excluded"), "Default scan excludes INI");
             Check(File.ReadAllBytes(path).SequenceEqual(before), "Scan leaves fixture INI byte exact");

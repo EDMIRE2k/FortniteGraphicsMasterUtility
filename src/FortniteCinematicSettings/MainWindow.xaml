@@ -45,6 +45,14 @@
                         <RadioButton x:Name="OptimizerNav" GroupName="Navigation" Style="{StaticResource Navigation}" Tag="&#xE945;" Checked="Navigate" Content="Fortnite optimizer"/>
                         <RadioButton x:Name="RecoveryNav" GroupName="Navigation" Style="{StaticResource Navigation}" Tag="&#xE8B7;" Checked="Navigate" Content="File &amp; recovery"/>
                         <RadioButton x:Name="AppearanceNav" GroupName="Navigation" Style="{StaticResource Navigation}" Tag="&#xE790;" Checked="Navigate" Content="Appearance"/>
+                        <RadioButton x:Name="UpdatesNav" GroupName="Navigation" Style="{StaticResource Navigation}" Tag="&#xE895;" Checked="Navigate" AutomationProperties.Name="Updates">
+                            <DockPanel>
+                                <Border x:Name="UpdateBadge" DockPanel.Dock="Right" CornerRadius="8" Padding="6,1" Background="{DynamicResource AccentBrush}" Visibility="Collapsed">
+                                    <TextBlock Foreground="{DynamicResource AccentTextBrush}" FontSize="11" FontWeight="SemiBold" Text="New"/>
+                                </Border>
+                                <TextBlock Text="Updates"/>
+                            </DockPanel>
+                        </RadioButton>
                     </StackPanel>
                     <Border x:Name="SelectionOutline" Height="38" VerticalAlignment="Top" CornerRadius="11" BorderThickness="2"
                             BorderBrush="{DynamicResource AccentBrush}" IsHitTestVisible="False">
@@ -465,8 +473,65 @@
                     </ItemsControl>
                     <TextBlock Text="About" Style="{StaticResource SectionTitle}" Margin="4,24,0,8"/>
                     <TextBlock Text="Fortnite Graphics Master Utility" FontWeight="SemiBold" Margin="4,2,0,0"/>
-                    <TextBlock Text="Version 3.3  |  EDMIRE from Admiration Studios" Style="{StaticResource Caption}" Margin="4,4,0,0"/>
+                    <TextBlock x:Name="AboutVersion" Style="{StaticResource Caption}" Margin="4,4,0,0"/>
                     <Button x:Name="ResetAppearanceButton" Content="Reset appearance" Click="ResetAppearance" HorizontalAlignment="Left" Margin="0,18,0,0"/>
+                </StackPanel>
+            </ScrollViewer>
+            <ScrollViewer x:Name="UpdatesPage" Visibility="Collapsed" Style="{StaticResource PageScroll}">
+                <StackPanel Margin="24,0,24,14">
+                    <TextBlock Text="App updates" Style="{StaticResource FirstTitle}"/>
+                    <Border Style="{StaticResource SettingRow}" Padding="16,16">
+                        <StackPanel>
+                            <DockPanel>
+                                <Button x:Name="CheckUpdatesButton" Content="Check for updates" DockPanel.Dock="Right" VerticalAlignment="Center"
+                                        Click="CheckUpdatesClick" Style="{StaticResource ApplyButtonStyle}"/>
+                                <TextBlock x:Name="UpdateIcon" Text="&#xE895;" FontSize="23" Style="{StaticResource Icon}" Margin="0,0,15,0"/>
+                                <StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
+                                    <TextBlock x:Name="UpdateStatus" FontWeight="SemiBold" FontSize="15" AutomationProperties.LiveSetting="Polite"/>
+                                    <TextBlock x:Name="UpdateDetails" Style="{StaticResource Caption}" Margin="0,4,0,0"/>
+                                </StackPanel>
+                            </DockPanel>
+                            <ProgressBar x:Name="UpdateProgress" Visibility="Collapsed" Margin="0,16,0,0" Height="5" Maximum="100"
+                                         Foreground="{DynamicResource AccentBrush}" Background="{DynamicResource FieldBrush}" AutomationProperties.Name="Update progress"/>
+                            <DockPanel x:Name="UpdateActions" Margin="0,16,0,0" Visibility="Collapsed">
+                                <Button x:Name="InstallUpdateButton" DockPanel.Dock="Right" Content="Update and restart" Style="{StaticResource ApplyButtonStyle}"
+                                        VerticalAlignment="Center" Click="InstallUpdateClick"/>
+                                <Button x:Name="CancelUpdateButton" DockPanel.Dock="Right" Content="Cancel" Visibility="Collapsed"
+                                        VerticalAlignment="Center" Click="CancelUpdateClick"/>
+                                <TextBlock x:Name="UpdateHint" Margin="0,0,14,0" Style="{StaticResource Caption}"/>
+                            </DockPanel>
+                        </StackPanel>
+                    </Border>
+                    <TextBlock Text="Preferences" Style="{StaticResource SectionTitle}"/>
+                    <Border Style="{StaticResource SettingRow}">
+                        <DockPanel>
+                            <CheckBox x:Name="AutomaticUpdates" DockPanel.Dock="Right" Style="{StaticResource Switch}" Click="AutomaticUpdatesClick"
+                                      AutomationProperties.Name="Check for updates automatically"/>
+                            <StackPanel VerticalAlignment="Center" Margin="0,0,14,0">
+                                <TextBlock FontWeight="SemiBold" Text="Check for updates automatically"/>
+                                <TextBlock Style="{StaticResource Caption}" Margin="0,3,0,0" Text="At launch and every 12 hours while open. You'll be asked before downloading."/>
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+                    <TextBlock Text="Current version" Style="{StaticResource SectionTitle}"/>
+                    <Border Style="{StaticResource SettingRow}" Padding="16,13">
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right" Click="ReleaseNotesClick" VerticalAlignment="Center" ToolTip="View releases on GitHub" AutomationProperties.Name="GitHub releases">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="Release notes"/>
+                                    <TextBlock Style="{StaticResource Icon}" Text="&#xE8A7;" Margin="10,0,0,0" FontSize="13"/>
+                                </StackPanel>
+                            </Button>
+                            <Border Width="36" Height="36" CornerRadius="8" Margin="0,0,13,0">
+                                <Border.Background><ImageBrush ImageSource="Assets/app-icon.png" Stretch="UniformToFill"/></Border.Background>
+                            </Border>
+                            <StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
+                                <TextBlock Text="Fortnite Graphics Master Utility" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="UpdateVersion" Style="{StaticResource Caption}" Margin="0,3,0,0"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+                    <TextBlock x:Name="UpdatePreferenceError" Visibility="Collapsed" Margin="4,10" Style="{StaticResource Caption}" Foreground="{DynamicResource WarningBrush}"/>
                 </StackPanel>
             </ScrollViewer>
             <ScrollViewer x:Name="OptimizerPage" Visibility="Collapsed" Style="{StaticResource PageScroll}">

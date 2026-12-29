@@ -1,5 +1,5 @@
 #define MyAppName "Fortnite Graphics Master Utility"
-#define MyAppVersion "3.3.0"
+#define MyAppVersion "3.3.1"
 #define MyAppPublisher "EDMIRE from Admiration Studios"
 #define MyAppExeName "FortniteGraphicsMasterUtility.exe"
 
@@ -39,3 +39,23 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Flags: nowait skipifnotsilent; Check: IsAppUpdate
+
+[Code]
+function IsAppUpdate: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:FGMUUPDATE|0}') = '1');
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Attempt: Integer;
+begin
+  Result := '';
+  if not IsAppUpdate then Exit;
+  for Attempt := 1 to 100 do begin
+    if not CheckForMutexes('Local\FGMU.Installed') then Exit;
+    Sleep(100);
+  end;
+  Result := 'Close all installed copies of {#MyAppName}, then try again.';
+end;

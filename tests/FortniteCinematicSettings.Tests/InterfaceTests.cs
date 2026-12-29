@@ -1,6 +1,10 @@
 using System.IO;
+using System.Net.Http;
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using FortniteCinematicSettings;
@@ -19,6 +23,33 @@ internal static partial class Program
         }
     }
 
+    private static void CheckDropDown(ComboBox combo, bool activate = true)
+    {
+        var toggle = Visuals<ToggleButton>(combo).Single(t => t.TemplatedParent == combo);
+        string name = System.Windows.Automation.AutomationProperties.GetName(combo);
+        // Opening IsDropDownOpen directly bypasses the mouse hit target and its binding.
+        foreach (var point in new[] { new Point(12, combo.ActualHeight / 2), new Point(combo.ActualWidth / 2, combo.ActualHeight / 2),
+                     new Point(combo.ActualWidth - 17, combo.ActualHeight / 2), new Point(combo.ActualWidth - 5, 5) })
+        {
+            var hit = combo.InputHitTest(point) as DependencyObject;
+            while (hit != null && hit != toggle && hit != combo) hit = VisualTreeHelper.GetParent(hit);
+            Check(hit == toggle, $"{name}: {point} must hit the toggle ({toggle.ActualWidth}x{toggle.ActualHeight} in {combo.ActualWidth}x{combo.ActualHeight})");
+        }
+        if (!activate) return;
+        int index = combo.SelectedIndex;
+        // An actual pointer press moves keyboard focus before the template's toggle runs.
+        combo.Focus();
+        Pump();
+        var peer = new ToggleButtonAutomationPeer(toggle);
+        var provider = (IToggleProvider)peer.GetPattern(PatternInterface.Toggle)!;
+        provider.Toggle(); Pump();
+        var popup = (Popup)combo.Template.FindName("PART_Popup", combo);
+        Check(combo.IsDropDownOpen && popup.IsOpen && popup.Child.RenderSize.Height > 0,
+            $"{name} trigger opens the popup (checked={toggle.IsChecked}, dropdown={combo.IsDropDownOpen}, popup={popup.IsOpen}, height={popup.Child.RenderSize.Height}, focus={Keyboard.FocusedElement})");
+        provider.Toggle(); Pump();
+        Check(!combo.IsDropDownOpen && !popup.IsOpen && combo.SelectedIndex == index, $"{name} trigger closes without changing selection");
+    }
+
     private static void TestNewUi(string temp, string output)
     {
         var ini = new IniSettingsService(() => false);
@@ -27,8 +58,17 @@ internal static partial class Program
         string original = ini.Fingerprint(path);
         bool confirm = false;
         string prompt = "";
+        int requests = 0;
+        string version = $"v{UpdateService.CurrentVersion}";
+        using var http = new HttpClient(new TestHandler(request =>
+        {
+            requests++;
+            if (version == "offline") throw new HttpRequestException();
+            return TestRelease(version, [1, 2, 3]);
+        }));
         var window = new MainWindow(path, false, ini, (message, title) => { prompt = title; return confirm; })
         {
+            Updater = new UpdateService(http),
             WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = 0, ShowActivated = false,
             Width = 990, Height = 768
         };
@@ -63,9 +103,42 @@ internal static partial class Program
         CheckProtection(false, false, "Ordinary preset");
         Check(!apply.IsEnabled && preset.Text == "High", "High loaded without staging");
         Shot("graphics-default-dark");
+        CheckDropDown(preset);
+        CheckDropDown(Get<ComboBox>("FrameLimitBox"));
         Check(Get<ScrollViewer>("GraphicsPage").ScrollableHeight < 1, "Default graphics screen fits without scrolling");
         Select("LightTheme"); Shot("graphics-default-light", false);
+        CheckDropDown(preset);
+        CheckDropDown(Get<ComboBox>("FrameLimitBox"));
         Select("DarkTheme");
+        Select("UpdatesNav"); Pump(); Pump();
+        Check(requests == 0 && Get<CheckBox>("AutomaticUpdates").IsChecked == true, "Automatic checks on by default, fixtures stay offline");
+        Check(!Get<FrameworkElement>("Footer").IsVisible && !Get<FrameworkElement>("OptimizerFooter").IsVisible &&
+              !Get<Button>("HeaderRefreshButton").IsVisible && Get<TextBlock>("PageTitle").Text == "Updates", "Updates owns the action area");
+        Click("CheckUpdatesButton"); Pump();
+        Check(requests == 1 && Get<TextBlock>("UpdateStatus").Text == "You're up to date" && !Get<FrameworkElement>("UpdateBadge").IsVisible,
+            "Current version correctly reported");
+        Capture(window, Path.Combine(output, "updates-dark.png"), true);
+        version = "offline";
+        Click("CheckUpdatesButton"); Pump();
+        Check(Get<TextBlock>("UpdateStatus").Text == "Could not check for updates" && Get<Button>("CheckUpdatesButton").IsEnabled, "Offline check can be retried");
+        version = "v99.10.0";
+        Click("CheckUpdatesButton"); Pump();
+        var install = Get<Button>("InstallUpdateButton");
+        Check(Get<FrameworkElement>("UpdateBadge").IsVisible && install.IsVisible && install.IsEnabled, "Available update shown");
+        Click("InstallUpdateButton");
+        Check(requests == 3 && prompt == "Update and restart" && install.IsEnabled, "Declining an update does not start a download");
+        Preset("Photography"); Pump();
+        Check(!install.IsEnabled && Get<TextBlock>("UpdateHint").Text.Contains("discard"), "Pending graphics edits block restart");
+        window.Width = 760; window.Height = 500; Select("LightTheme"); Pump();
+        Capture(window, Path.Combine(output, "compact-updates-light.png"), false);
+        Check(install.TranslatePoint(new Point(install.ActualWidth, install.ActualHeight), host).X <= host.ActualWidth &&
+              Get<ScrollViewer>("UpdatesPage").ScrollableHeight < 1, "Compact updates page fits");
+        Preset("Custom / current"); Pump();
+        Check(install.IsEnabled && ini.Fingerprint(path) == original, "Discarding graphics edits re-enables update without writing");
+        version = $"v{UpdateService.CurrentVersion}";
+        Click("CheckUpdatesButton"); Pump();
+        Click("DiscardButton");
+        Select("DarkTheme"); Select("GraphicsNav"); window.Width = 990; window.Height = 768; Pump(); Pump();
         double originalY = outline.Y;
         Select("AppearanceNav");
         if (systemMotion)
@@ -142,6 +215,9 @@ internal static partial class Program
         Check(Get<Grid>("RawPreview").IsVisible && !preview.Text.Contains("ReadOnly") && preview.Text.Contains("sg.FoliageQuality=5"), "INI view excludes file attributes");
         Select("CompareChoice");
         Select("QualityNav"); Shot("quality-dark");
+        var qualityDropdowns = Visuals<ComboBox>(quality).ToList();
+        Check(qualityDropdowns.Count == 15, "Each quality field renders a dropdown");
+        foreach (var combo in qualityDropdowns) CheckDropDown(combo, combo == qualityDropdowns[0]);
         var firstDrop = Visuals<ComboBox>(quality).First();
         var wheel = new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, -120)
             { RoutedEvent = Mouse.PreviewMouseWheelEvent, Source = firstDrop };
@@ -212,6 +288,7 @@ internal static partial class Program
         Check(ini.IsReadOnly(path) && !apply.IsEnabled && preset.Text == "Photography", "Photography saved with mandatory protection");
         var history = Get<ComboBox>("BackupBox");
         Select("RecoveryNav"); Shot("backup-history");
+        CheckDropDown(history);
         Check(history.Items.Count == 3 && history.IsEnabled, "All UI snapshots selectable");
         history.SelectedIndex = 2;
         Click("UndoButton"); Pump();
@@ -228,6 +305,7 @@ internal static partial class Program
         Select("GraphicsNav"); Pump(); Pump();
         window.Width = 760; window.Height = 500; Pump();
         Shot("compact-photo");
+        CheckDropDown(preset);
         Select("AppearanceNav"); Shot("compact-appearance");
         Select("QualityNav"); Shot("compact-quality");
         Select("GraphicsNav"); Pump(); Pump();

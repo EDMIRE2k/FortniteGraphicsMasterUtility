@@ -4,11 +4,16 @@
 
 A native Windows utility for switching Fortnite rendering modes, adjusting graphics quality, comparing edits, and restoring backups. Optional Windows and NVIDIA optimizations have a separate preview and undo workflow.
 
-[Installer](https://github.com/EDMIRE2k/FortniteGraphicsMasterUtility/releases/download/v3.3.0/FortniteGraphicsMasterUtility-SETUP.exe) | [Standalone app](https://github.com/EDMIRE2k/FortniteGraphicsMasterUtility/releases/download/v3.3.0/FortniteGraphicsMasterUtility-STANDALONE.exe) | [9-second preview](Screenshots/graphics-utility.mp4) | [SHA-256 checksums](https://github.com/EDMIRE2k/FortniteGraphicsMasterUtility/releases/download/v3.3.0/SHA256SUMS.txt)
+[Installer](https://github.com/EDMIRE2k/FortniteGraphicsMasterUtility/releases/download/v3.3.1/FortniteGraphicsMasterUtility-SETUP.exe) | [Standalone app](https://github.com/EDMIRE2k/FortniteGraphicsMasterUtility/releases/download/v3.3.1/FortniteGraphicsMasterUtility-STANDALONE.exe) | [9-second preview](Screenshots/graphics-utility.mp4) | [SHA-256 checksums](https://github.com/EDMIRE2k/FortniteGraphicsMasterUtility/releases/download/v3.3.1/SHA256SUMS.txt)
 
 ![Graphics view](Screenshots/app-preview.png)
 
-## What's new in version 3.3
+## What's new in version 3.3.1
+
+- **Dropdowns work across the entire field.** Click the text, empty space, or arrow to open presets, FPS limits, individual quality levels, and backup history.
+- **Updates** checks for new stable releases and lets you update and restart the utility without visiting a download page.
+
+## Graphics and recovery
 
 - **Read Only** is now on Graphics, directly below the preset. Default cinematic and Photography automatically require it. The file is not changed until you select **Apply settings**.
 - **Quality settings** has a searchable list of 15 controls. Search by name or INI key, show only changed fields, or use the undo arrow to reset a single value.
@@ -16,7 +21,7 @@ A native Windows utility for switching Fortnite rendering modes, adjusting graph
 - **File & recovery** lets you select an older backup. Restoring also backs up the current file first.
 - **Appearance** includes Windows Glass, Mica, or Solid backgrounds, adjustable tint, six accent colors, light and dark themes, and two row sizes. Animations can be Normal, Snappy, or Off.
 
-[Light theme](Screenshots/app-light.png) | [Quality settings](Screenshots/quality.png) | [Changes](Screenshots/changes.png) | [Appearance](Screenshots/appearance.png)
+[Light theme](Screenshots/app-light.png) | [Quality settings](Screenshots/quality.png) | [Changes](Screenshots/changes.png) | [Appearance](Screenshots/appearance.png) | [Updates](Screenshots/updates.png)
 
 ## Quick start
 
@@ -24,6 +29,14 @@ A native Windows utility for switching Fortnite rendering modes, adjusting graph
 2. Select **DirectX 12** or **Performance**, then pick a preset or edit individual settings. For the full cinematic effects use DirectX 12.
 3. Check **Read Only** and review **Changes**. Read Only protects the entire file, so Fortnite also cannot save unrelated settings while locked.
 4. Select **Apply settings**, then launch Fortnite. **Discard** reloads the saved values without writing anything.
+
+### Updating the utility
+
+Coming from 3.3.0 or earlier? Install 3.3.1 once or replace your standalone EXE. From then on, the utility checks [GitHub Releases](https://github.com/EDMIRE2k/FortniteGraphicsMasterUtility/releases) on launch and every 12 hours while open. You can turn off automatic checks in **Updates** and still use **Check for updates**. These checks do not send your INI, logs, or hardware details.
+
+When **New** appears beside **Updates**, apply or discard pending graphics edits, then select **Update and restart**. The download starts only after confirmation. You can cancel during the download. The utility checks the file size, GitHub's SHA-256 digest, and the app's product and version before starting the update.
+
+The installed app updates in its existing folder. The standalone app keeps its filename, saves the previous version alongside it with a `.previous` suffix, and needs a writable folder. Run the utility as a normal user. Updates leave game settings and backups alone. If an update fails, use **Release notes** to get the correct file manually.
 
 ### Checking a Fortnite update
 
@@ -142,15 +155,29 @@ Install the .NET 10 SDK and Inno Setup 6, then run:
 .\build-release.ps1
 ```
 
-Outputs are `publish/FortniteGraphicsMasterUtility.exe` and `release/FortniteGraphicsMasterUtility-Setup.exe`.
+The build produces the standalone app under `publish/`, the installer under `release/`, and a ready-to-upload set in `release/GitHubAssets/`.
 
-The build runs temporary-fixture settings tests and simulated optimizer apply/undo tests. Optional native UI checks:
+### Publishing an update
+
+Keep the project, app manifest, and Inno Setup versions in sync. For this build, publish a stable GitHub Release tagged `v3.3.1` in [EDMIRE2k/FortniteGraphicsMasterUtility](https://github.com/EDMIRE2k/FortniteGraphicsMasterUtility). Attach these three files from `release/GitHubAssets/` without renaming them:
+
+- `FortniteGraphicsMasterUtility-SETUP.exe`
+- `FortniteGraphicsMasterUtility-STANDALONE.exe`
+- `SHA256SUMS.txt`
+
+Mark the release as latest. A repository commit or ZIP alone will not trigger the updater. Future releases need a higher three-part version, such as `v3.3.2`. Drafts and prereleases are excluded.
+
+### Tests
+
+The build tests settings, optimizer apply/undo, release selection, download verification, cancellation, and portable rollback with temporary fixtures. Optional native UI checks:
 
 ```powershell
 dotnet run --project tests/FortniteCinematicSettings.Tests -c Release -- --ui release/ui-verification
 ```
 
 These checks cover session log comparisons, custom frame limits, renderer switching, backups, Lumen and optimizer isolation, rollback, undo conflicts, mandatory preset protection, backup history, search and reset, rapid navigation, light and dark dropdowns, and pinned footers at multiple window sizes and simulated 150% and 200% scaling. They do not launch Fortnite or change your real configuration or system settings.
+
+Optional `--portable-probe` exercises replacement of a running copy of the test host. `--update-probe` downloads the two latest published packages into temporary storage for verification without executing them.
 
 An optional `--build-probe` reads the standard INI and latest local game log, prints a restricted graphics report and compares the two INI loading paths over 100 iterations. This measures utility work, not game FPS.
 
