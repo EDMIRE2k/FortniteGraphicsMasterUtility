@@ -1,6 +1,6 @@
 #define MyAppName "Fortnite Graphics Master Utility"
-#define MyAppVersion "3.0.0"
-#define MyAppPublisher "Fortnite Graphics Master Utility"
+#define MyAppVersion "3.3.0"
+#define MyAppPublisher "EDMIRE from Admiration Studios"
 #define MyAppExeName "FortniteGraphicsMasterUtility.exe"
 
 [Setup]
@@ -8,6 +8,8 @@ AppId={{0CC6A89E-8FB2-42A8-AE13-9C6CE3CA0C35}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
+VersionInfoCompany={#MyAppPublisher}
+VersionInfoVersion={#MyAppVersion}
 DefaultDirName={autopf}\Fortnite Graphics Master Utility
 DefaultGroupName=Fortnite Graphics Master Utility
 DisableProgramGroupPage=yes

@@ -1,16 +1,19 @@
+param([string]$Source)
+
 $ErrorActionPreference = "Stop"
 
 Add-Type -AssemblyName System.Drawing
 
-$source = "C:\Users\edmir\Downloads\fe747286-dccb-4380-8e81-db6d1728dcc9.png"
 $assets = Join-Path $PSScriptRoot "..\src\FortniteCinematicSettings\Assets"
 $pngPath = Join-Path $assets "app-icon.png"
 $icoPath = Join-Path $assets "app-icon.ico"
 
 New-Item -ItemType Directory -Force -Path $assets | Out-Null
-Copy-Item -LiteralPath $source -Destination $pngPath -Force
+if ($Source -and [IO.Path]::GetFullPath($Source) -ne [IO.Path]::GetFullPath($pngPath)) {
+    Copy-Item -LiteralPath $Source -Destination $pngPath -Force
+}
 
-$sourceImage = [System.Drawing.Image]::FromFile($source)
+$sourceImage = [System.Drawing.Image]::FromFile($pngPath)
 $sizes = @(256, 128, 64, 48, 32, 24, 16)
 $frames = New-Object System.Collections.Generic.List[byte[]]
 

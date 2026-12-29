@@ -6,7 +6,8 @@ public sealed record PresetDefinition(
     bool Nanite,
     bool RayTracing,
     IReadOnlyDictionary<string, int> Values,
-    bool RequiresWarning = false)
+    bool RequiresWarning = false,
+    bool RequiresReadOnly = false)
 {
     public override string ToString() => Name;
 }

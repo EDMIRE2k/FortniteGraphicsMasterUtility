@@ -10,7 +10,7 @@ using FortniteCinematicSettings;
 using FortniteCinematicSettings.Models;
 using FortniteCinematicSettings.Services;
 
-internal static class Program
+internal static partial class Program
 {
     private static int _assertions;
     [STAThread]
@@ -21,7 +21,13 @@ internal static class Program
         try
         {
             TestSettings(temp);
-            if (args.Contains("--ui")) TestUi(temp, args.Last());
+            TestProtectedBackups(temp);
+            TestBuildCheck(temp);
+            if (args.Contains("--build-probe")) ProbeBuild();
+            _assertions += OptimizerTests.Run(temp);
+            if (args.Contains("--optimizer-probe")) OptimizerTests.Probe();
+            if (args.Contains("--motion-preview")) { RecordMotion(temp, args.Last()); return; }
+            if (args.Contains("--ui")) TestUi(temp, args.Last(), args.Contains("--optimizer-ui-probe"), args.Contains("--quick-ui"));
             Console.WriteLine($"PASS: {_assertions} assertions. All tests used temporary fixtures.");
         }
         finally
@@ -35,6 +41,7 @@ internal static class Program
     {
         var text = new StringBuilder("; Keep this comment\r\n");
         text.AppendLine(SettingsCatalog.MainSection);
+        text.AppendLine("FrameRateLimit=137.500000\r\nFrontendFrameRateLimit=120\r\nbUseVSync=False\r\nbMotionBlur=True");
         text.AppendLine("bUseNanite=True\r\nbRayTracing=True\r\nUnrelatedOption=keep");
         foreach (var s in SettingsCatalog.CreateQualitySettings().Where(s => s.Section == SettingsCatalog.MainSection))
             text.AppendLine($"{s.Key}=3");
@@ -114,28 +121,87 @@ internal static class Program
         Check(!ini.IsFortniteRunning() || System.Diagnostics.Process.GetProcesses().Any(p => p.ProcessName.StartsWith("FortniteClient") || p.ProcessName == "FortniteGame"), "App is not detected as game");
     }
 
-    private static void TestUi(string temp, string output)
+    private static void TestBuildCheck(string temp)
+    {
+        var ini = new IniSettingsService();
+        string path = Path.Combine(temp, "session.ini");
+        string log = Path.Combine(temp, "session.log");
+        File.WriteAllText(path, Fixture());
+        var snapshot = ini.ReadSnapshot(path);
+        Check(snapshot.Fingerprint == ini.Fingerprint(path) && snapshot.Mode == RenderingMode.DirectX12, "Single snapshot hash and mode");
+        Check(FortniteBuildCheck.Inspect(snapshot, null).Details.Contains("19 of 19"), "All managed graphics fields recognized");
+        Check(FortniteBuildCheck.Inspect(snapshot, log).Summary.Contains("No recent"), "Missing log supported");
+        File.WriteAllText(log, "LogInit: Build: ++Fortnite+Release-44.00-CL-61384392\n" +
+            "LogRHI: RHI D3D12 with Feature Level ES3_1 is supported and will be used.\n" +
+            "LogConfig: Applying CVar settings from Section [ShadowQuality@1] File [Scalability]\n" +
+            new string('x', 7 * 1024 * 1024) + "\nprivate data\n" +
+            "LogConfig: Applying CVar settings from Section [ShadowQuality@3] File [Scalability]\n" +
+            "LogConfig: Applying CVar settings from Section [ReflectionQuality@Cine] File [Scalability]\n" +
+            "LogFort: Applied SubMode settings - Nanite 0 | GlobalIllumination 5 | Reflection 5\n");
+        var report = FortniteBuildCheck.Inspect(snapshot, log);
+        Check(report.Summary.Contains("44.00") && report.Summary.Contains("61384392"), "Build and CL from log");
+        Check(report.Details.Contains("Differs from saved mode") && report.Details.Contains("Performance"), "Launch override detected");
+        Check(report.Details.Contains("1 of 2 sampled") && report.Details.Contains("logged Cine"), "Latest observation and named quality retained");
+        Check(!report.Details.Contains("private data") && report.Details.Contains("Nanite off"), "Report restricted to known fields");
+        File.WriteAllText(log, "Unrecognized version");
+        Check(FortniteBuildCheck.Inspect(snapshot, log).Summary.Contains("Unrecognized"), "Unknown build not guessed");
+        File.WriteAllText(path, "[Other]\r\nFrameRateLimit=120\n");
+        Check(FortniteBuildCheck.Inspect(ini.ReadSnapshot(path), null).Details.Contains("0 of 19"), "Missing keys listed");
+        byte[] raw = File.ReadAllBytes(path);
+        ini.ApplyChanges(path, [], true, ini.Fingerprint(path));
+        Check(raw.SequenceEqual(File.ReadAllBytes(path)) && ini.IsReadOnly(path), "Protection-only changes preserve mixed newlines");
+        var competitive = SettingsCatalog.CreatePresets().Single(x => x.Name == "Competitive");
+        Check(!competitive.Nanite && !competitive.RayTracing && competitive.Values["sg.ShadowQuality"] == 0 && competitive.Values["sg.ViewDistanceQuality"] == 2, "Competitive profile");
+    }
+
+    private static void ProbeBuild()
+    {
+        var ini = new IniSettingsService();
+        string path = ini.DefaultConfigPath;
+        string log = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FortniteGame", "Saved", "Logs", "FortniteGame.log");
+        var snapshot = ini.ReadSnapshot(path);
+        var report = FortniteBuildCheck.Inspect(snapshot, log);
+        Console.WriteLine(report.Summary + Environment.NewLine + report.Details);
+        void OldLoad() { ini.ReadValues(path); ini.Fingerprint(path); ini.ReadRenderingMode(path); }
+        OldLoad();
+        static double Time(Action action)
+        {
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            for (int i = 0; i < 100; i++) action();
+            return timer.Elapsed.TotalMilliseconds / 100;
+        }
+        Console.WriteLine($"INI read, hash and renderer, 100 warm iterations: separate {Time(OldLoad):F3} ms, snapshot {Time(() => ini.ReadSnapshot(path)):F3} ms");
+        Check(snapshot.Fingerprint == ini.Fingerprint(path), "Live read-only probe left INI unchanged");
+    }
+
+    private static void TestUi(string temp, string output, bool nativeScan, bool quick)
     {
         Directory.CreateDirectory(output);
         string path = Path.Combine(temp, "UI.ini");
         File.WriteAllText(path, Fixture().Replace("sg.TextureQuality=3", "sg.TextureQuality=0"));
         var app = new App();
         app.InitializeComponent();
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
         app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
-        var window = new MainWindow(path, false)
+        if (quick) { TestNewUi(temp, output); app.Shutdown(); return; }
+        var window = new MainWindow(path, false, new IniSettingsService(() => false))
         {
-            WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = 0
+            WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = 0, ShowActivated = false
         };
         app.MainWindow = window;
         window.Show();
         Pump();
         T Get<T>(string name) where T : FrameworkElement => (T)window.FindName(name);
         Check(!Get<Button>("ApplyButton").IsEnabled, "Opening app does not stage changes or coerce zero");
-        var theme = Get<ComboBox>("ThemeBox");
+        Check(Get<CheckBox>("OptimizerLowestCheck").IsChecked == false, "Optimizer INI changes off by default");
+        Check(!Get<Button>("OptimizerRunButton").IsEnabled && !Get<Button>("OptimizerUndoButton").IsEnabled, "Optimizer requires preview and backup");
+        var optimizerOptions = Get<ItemsControl>("OptimizerOptions").Items.Cast<OptimizerOption>().ToList();
+        Check(optimizerOptions.Count == 5 && optimizerOptions.Count(x => x.IsSelected) == 3, "Optimizer selections initialized");
+        void SetTheme(int mode) => Get<RadioButton>(mode == 2 ? "DarkTheme" : "LightTheme").IsChecked = true;
 
         foreach (int mode in new[] { 2, 1 })
         {
-            theme.SelectedIndex = mode;
+            SetTheme(mode);
             foreach (var size in new[] { (1180d, 860d), (880d, 580d), (760d, 500d) })
             {
                 window.MinWidth = Math.Min(window.MinWidth, size.Item1);
@@ -145,8 +211,13 @@ internal static class Program
                 Get<ScrollViewer>("GraphicsPage").ScrollToTop(); Pump();
                 CheckFooter(window);
                 Capture(window, Path.Combine(output, $"{(mode == 2 ? "dark" : "light")}-{size.Item1}.png"), mode == 2);
-                Get<ComboBox>("PresetBox").IsDropDownOpen = true; Pump();
-                var popup = (Popup)Get<ComboBox>("PresetBox").Template.FindName("PART_Popup", Get<ComboBox>("PresetBox"));
+                var combo = Get<ComboBox>("PresetBox");
+                var popup = (Popup)combo.Template.FindName("PART_Popup", combo);
+                for (int attempt = 0; attempt < 3; attempt++)
+                {
+                    combo.IsDropDownOpen = true; Pump();
+                    if (popup?.IsOpen == true && popup.Child.RenderSize.Height > 100) break;
+                }
                 Check(popup?.IsOpen == true && popup.Child.RenderSize.Height > 100, "Fluent preset dropdown opens");
                 if (size.Item1 == 1180 && popup?.Child is FrameworkElement menu)
                 {
@@ -164,9 +235,39 @@ internal static class Program
                 {
                     Get<RadioButton>(nav).IsChecked = true; Pump(); CheckFooter(window);
                 }
+                Get<RadioButton>("OptimizerNav").IsChecked = true;
+                Get<ScrollViewer>("OptimizerPage").ScrollToTop(); Pump();
+                CheckOptimizerFooter(window);
+                Check(Get<CheckBox>("OptimizerLowestCheck").IsChecked == false, "Tab navigation does not enable game edits");
+                Capture(window, Path.Combine(output, $"optimizer-{(mode == 2 ? "dark" : "light")}-{size.Item1}.png"), mode == 2);
+                Get<ScrollViewer>("OptimizerPage").ScrollToEnd(); Pump(); CheckOptimizerFooter(window);
+                if (size.Item1 == 760)
+                    Capture(window, Path.Combine(output, $"optimizer-bottom-{(mode == 2 ? "dark" : "light")}.png"), mode == 2);
             }
         }
 
+        Get<RadioButton>("GraphicsNav").IsChecked = true;
+        var cap = Get<ComboBox>("FrameLimitBox");
+        Check(cap.Text.Contains("137"), "Custom fractional FPS shown");
+        cap.SelectedIndex = cap.Items.Count - 1;
+        Get<CheckBox>("VSyncCheck").IsChecked = true;
+        Get<CheckBox>("MotionBlurCheck").IsChecked = false;
+        string FramePreview() => Get<TextBox>("PreviewBox").Text;
+        Check(FramePreview().Contains("FrameRateLimit=0.000000") && FramePreview().Contains("bUseVSync=True") && FramePreview().Contains("bMotionBlur=False"), "Frame controls preview");
+        Check(!FramePreview().Contains("FrontendFrameRateLimit") && !FramePreview().Contains("sg."), "Gameplay edits isolated");
+        Get<CheckBox>("LumenFixCheck").IsChecked = true;
+        Check(!cap.IsEnabled && !FramePreview().Contains("FrameRateLimit") && !FramePreview().Contains("bUseVSync"), "Lumen excludes frame edits");
+        Get<CheckBox>("LumenFixCheck").IsChecked = false;
+        Check(FramePreview().Contains("FrameRateLimit=0.000000"), "Frame edits retained when leaving Lumen");
+        Get<Button>("ApplyButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Pump();
+        Check(File.ReadAllText(path).Contains("FrontendFrameRateLimit=120") && File.ReadAllText(path).Contains("FrameRateLimit=0.000000"), "Frame edits applied without changing lobby");
+        Get<ComboBox>("PresetBox").SelectedIndex = 7;
+        Check(!FramePreview().Contains("FrameRateLimit") && FramePreview().Contains("sg.ShadowQuality=0") && !FramePreview().Contains("PreferredFeatureLevel"), "Competitive leaves renderer and cap unchanged");
+        Get<Button>("DiscardButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Pump();
+        Get<RadioButton>("RecoveryNav").IsChecked = true;
+        Get<Button>("BuildScanButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        for (int i = 0; i < 20 && !Get<Button>("BuildScanButton").IsEnabled; i++) Pump();
+        Check(Get<TextBlock>("BuildDetails").Text.Contains("19 of 19") && Get<TextBlock>("BuildSummary").Text == "Selected file only", "Custom configuration does not read live log");
         Get<RadioButton>("GraphicsNav").IsChecked = true;
         Get<RadioButton>("PerformanceChoice").IsChecked = true; Pump();
         Check(!Get<CheckBox>("NaniteCheck").IsEnabled && !Get<CheckBox>("RayTracingCheck").IsEnabled, "DX12-only controls disabled in Performance");
@@ -189,7 +290,7 @@ internal static class Program
         Get<TextBox>("SearchBox").Text = "no-such-setting";
         Check(Get<TextBlock>("NoResultsText").Visibility == Visibility.Visible, "Search empty state");
         Get<TextBox>("SearchBox").Text = "";
-        window.Width = 1180; window.Height = 860; theme.SelectedIndex = 2;
+        window.Width = 1180; window.Height = 860; SetTheme(2);
         Get<ComboBox>("PresetBox").SelectedIndex = 5; // Default cinematic.
         Get<RadioButton>("ChangesNav").IsChecked = true; Pump();
         Capture(window, Path.Combine(output, "changes-dark.png"), true);
@@ -201,10 +302,34 @@ internal static class Program
         Get<RadioButton>("GraphicsNav").IsChecked = true; Pump();
         CheckFooter(window);
         Capture(window, Path.Combine(output, "scaled-150-percent.png"), true);
+        Get<RadioButton>("OptimizerNav").IsChecked = true; Pump();
+        CheckOptimizerFooter(window);
+        Capture(window, Path.Combine(output, "optimizer-scaled-150-percent.png"), true);
+        Get<CheckBox>("OptimizerLowestCheck").IsChecked = true; Pump();
+        Check(!Get<Button>("OptimizerRunButton").IsEnabled, "Changing optional INI toggle requires new scan");
+        Get<CheckBox>("OptimizerLowestCheck").IsChecked = false;
+        Check(!Get<Button>("ApplyButton").IsEnabled, "Optimizer selections do not stage graphics changes");
         Get<Grid>("Shell").LayoutTransform = Transform.Identity;
+        if (nativeScan)
+        {
+            window.Width = 1180; window.Height = 860;
+            byte[] before = File.ReadAllBytes(path);
+            Get<Button>("OptimizerScanButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var until = DateTime.UtcNow.AddSeconds(60);
+            while (!Get<Button>("OptimizerScanButton").IsEnabled && DateTime.UtcNow < until) Pump();
+            Check(Get<Button>("OptimizerScanButton").IsEnabled, "Native optimizer scan completes");
+            Check(Get<ProgressBar>("OptimizerProgressBar").Value == 100, "Native scan progress complete");
+            Check(Get<TextBox>("OptimizerLog").Text.Contains("Fortnite configuration: excluded"), "Default scan excludes INI");
+            Check(File.ReadAllBytes(path).SequenceEqual(before), "Scan leaves fixture INI byte exact");
+            Get<ScrollViewer>("OptimizerPage").ScrollToTop(); Pump();
+            Capture(window, Path.Combine(output, "optimizer-scanned.png"), true);
+            Get<ScrollViewer>("OptimizerPage").ScrollToEnd(); Pump();
+            Capture(window, Path.Combine(output, "optimizer-log.png"), true);
+        }
         window.Close();
+        TestNewUi(temp, output);
         var missing = new MainWindow(Path.Combine(temp, "missing.ini"), false)
-        { WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000 };
+        { WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, ShowActivated = false };
         missing.Show(); Pump();
         Check(!((Button)missing.FindName("ApplyButton")).IsEnabled, "Missing file cannot apply");
         Check(!((Button)missing.FindName("UndoButton")).IsEnabled, "Missing backup cannot restore");
@@ -225,6 +350,23 @@ internal static class Program
         Check(warningBounds.Bottom + 8 <= applyBounds.Top, "Warning separated from actions");
         var discard = (FrameworkElement)window.FindName("DiscardButton");
         Check(Bounds(discard).Right + 8 <= applyBounds.Left, "Footer buttons have spacing");
+    }
+
+    private static void CheckOptimizerFooter(MainWindow window)
+    {
+        var shell = (FrameworkElement)window.FindName("Shell");
+        FrameworkElement Get(string name) => (FrameworkElement)window.FindName(name);
+        Rect Bounds(string name) => Get(name).TransformToAncestor(shell).TransformBounds(new Rect(Get(name).RenderSize));
+        var footer = Bounds("OptimizerFooter");
+        Check(Get("Footer").Visibility == Visibility.Collapsed, "Graphics footer hidden in optimizer");
+        Check(footer.Bottom <= shell.ActualHeight + 1, "Optimizer footer within window");
+        foreach (string name in new[] { "OptimizerScanButton", "OptimizerUndoButton", "OptimizerRunButton", "OptimizerProgressBar", "OptimizerStatus" })
+            Check(footer.Contains(Bounds(name)), name + " wholly visible");
+        Check(Bounds("OptimizerScanButton").Right + 8 <= Bounds("OptimizerUndoButton").Left, "Scan and undo spacing");
+        Check(Bounds("OptimizerUndoButton").Right + 8 <= Bounds("OptimizerRunButton").Left, "Undo and optimize spacing");
+        Check(Bounds("OptimizerStatus").Bottom + 8 <= Bounds("OptimizerProgressBar").Top, "Status and progress separated");
+        Check(Bounds("OptimizerProgressBar").Bottom + 8 <= Bounds("OptimizerRunButton").Top, "Progress and actions separated");
+        Check(Bounds("OptimizerPage").Bottom <= footer.Top + 1, "Scrolling content does not overlap pinned actions");
     }
 
     private static void Capture(MainWindow window, string path, bool dark)

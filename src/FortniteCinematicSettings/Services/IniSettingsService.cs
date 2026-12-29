@@ -12,7 +12,9 @@ public sealed record SettingChange(string Section, string Key, string Before, st
     public string DisplaySection => Section.Trim('[', ']');
 }
 
-public sealed class IniSettingsService
+public sealed record IniSnapshot(Dictionary<string, string> Values, string Fingerprint, RenderingMode? Mode);
+
+public sealed class IniSettingsService(Func<bool>? gameRunningProbe = null)
 {
     public const string RendererSection = "[D3DRHIPreference]";
     private static readonly Regex SectionPattern = new(@"^\s*(\[[^\]]+\])\s*(?:[;#].*)?$", RegexOptions.Compiled);
@@ -22,6 +24,7 @@ public sealed class IniSettingsService
 
     public bool IsFortniteRunning()
     {
+        if (gameRunningProbe is not null) return gameRunningProbe();
         foreach (var process in Process.GetProcesses())
         {
             using (process)
@@ -39,16 +42,31 @@ public sealed class IniSettingsService
 
     public static string Address(string section, string key) => section + "\n" + key;
 
+    public IniSnapshot ReadSnapshot(string path)
+    {
+        if (!File.Exists(path)) return new(new(StringComparer.OrdinalIgnoreCase), "", null);
+        byte[] bytes = File.ReadAllBytes(path);
+        using var reader = new StreamReader(new MemoryStream(bytes), Encoding.UTF8, true);
+        var values = Parse(reader);
+        return new(values, Convert.ToHexString(SHA256.HashData(bytes)), DetectMode(values));
+    }
+
     public Dictionary<string, string> ReadValues(string path)
     {
+        if (!File.Exists(path)) return new(StringComparer.OrdinalIgnoreCase);
+        using var reader = File.OpenText(path);
+        return Parse(reader);
+    }
+
+    private static Dictionary<string, string> Parse(TextReader reader)
+    {
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        if (!File.Exists(path)) return values;
         string section = "";
-        foreach (string line in File.ReadLines(path))
+        while (reader.ReadLine() is { } line)
         {
-            var match = SectionPattern.Match(line);
-            if (match.Success) { section = match.Groups[1].Value; continue; }
             string text = line.Trim();
+            if (text.StartsWith('[') && SectionPattern.Match(text) is { Success: true } match)
+            { section = match.Groups[1].Value; continue; }
             if (text.StartsWith(';') || text.StartsWith('#')) continue;
             int equals = text.IndexOf('=');
             if (equals > 0) values[Address(section, text[..equals].Trim())] = text[(equals + 1)..].Trim();
@@ -67,9 +85,10 @@ public sealed class IniSettingsService
         return result;
     }
 
-    public RenderingMode? ReadRenderingMode(string path)
+    public RenderingMode? ReadRenderingMode(string path) => DetectMode(ReadValues(path));
+
+    private static RenderingMode? DetectMode(IReadOnlyDictionary<string, string> values)
     {
-        var values = ReadValues(path);
         values.TryGetValue(Address(RendererSection, "PreferredRHI"), out var rhi);
         values.TryGetValue(Address(RendererSection, "PreferredFeatureLevel"), out var feature);
         if (!string.Equals(rhi, "dx12", StringComparison.OrdinalIgnoreCase)) return null;
@@ -121,12 +140,49 @@ public sealed class IniSettingsService
     public string Fingerprint(string path) => File.Exists(path)
         ? Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))) : "";
 
+    public static PresetDefinition? ProtectedPreset(IReadOnlyDictionary<string, string> values) =>
+        SettingsCatalog.ProtectedPreset(key =>
+        {
+            string section = key.StartsWith("sg.", StringComparison.Ordinal) ? SettingsCatalog.ScalabilitySection : SettingsCatalog.MainSection;
+            return values.TryGetValue(Address(section, key), out var raw) && int.TryParse(raw, out int value) ? value : null;
+        });
+
+    private static bool NeedsProtection(byte[] contents)
+    {
+        using var reader = new StreamReader(new MemoryStream(contents), Encoding.UTF8, true);
+        return ProtectedPreset(Parse(reader)) is not null;
+    }
+
+    public void Unlock(string path, string expectedFingerprint)
+    {
+        var snapshot = ReadSnapshot(path);
+        if (snapshot.Fingerprint != expectedFingerprint)
+            throw new InvalidOperationException("The file changed outside the app. Reload it first.");
+        if (ProtectedPreset(snapshot.Values) is not null)
+            throw new InvalidOperationException("Apply a different quality preset before unlocking this file.");
+        SetReadOnly(path, false);
+    }
+
     public string ApplyChanges(string path, IReadOnlyList<SettingChange> changes, bool readOnly, string? expectedFingerprint = null)
     {
         if (!File.Exists(path)) throw new FileNotFoundException("Choose an existing GameUserSettings.ini first.", path);
-        if (expectedFingerprint is not null && Fingerprint(path) != expectedFingerprint)
-            throw new InvalidOperationException("The file changed outside the app. Reload it before applying.");
         byte[] original = File.ReadAllBytes(path);
+        if (expectedFingerprint is not null && Convert.ToHexString(SHA256.HashData(original)) != expectedFingerprint)
+            throw new InvalidOperationException("The file changed outside the app. Reload it before applying.");
+        if (changes.Count == 0)
+        {
+            string protectionBackup = CreateBackup(path);
+            SetReadOnly(path, readOnly || NeedsProtection(original));
+            return protectionBackup;
+        }
+        byte[] payload = BuildUpdatedBytes(original, changes);
+        string backup = CreateBackup(path);
+        ReplaceContents(path, payload, readOnly || NeedsProtection(payload));
+        return backup;
+    }
+
+    public static byte[] BuildUpdatedBytes(byte[] original, IReadOnlyList<SettingChange> changes)
+    {
         using var reader = new StreamReader(new MemoryStream(original), Encoding.UTF8, true);
         string text = reader.ReadToEnd();
         Encoding encoding = reader.CurrentEncoding;
@@ -140,9 +196,13 @@ public sealed class IniSettingsService
         string updated = string.Join(newline, lines) + (trailingNewline ? newline : "");
         byte[] payload = encoding.GetBytes(updated);
         if (bom) payload = [.. encoding.GetPreamble(), .. payload];
-        string backup = CreateBackup(path);
-        ReplaceContents(path, payload, readOnly);
-        return backup;
+        return payload;
+    }
+
+    public void RestoreExact(string path, byte[] contents, bool readOnly, string expectedFingerprint)
+    {
+        if (Fingerprint(path) != expectedFingerprint) throw new InvalidOperationException("Configuration changed outside the optimizer. Left untouched.");
+        ReplaceContents(path, contents, readOnly);
     }
 
     public string Apply(string path, IEnumerable<QualitySetting> settings, bool nanite, bool rayTracing, bool readOnly) =>
@@ -170,8 +230,21 @@ public sealed class IniSettingsService
     public string RestoreLatestBackup(string path)
     {
         string backup = FindLatestBackup(path) ?? throw new InvalidOperationException("No backup is available for this file.");
-        ReplaceContents(path, File.ReadAllBytes(backup), false);
+        RestoreBackup(path, backup, Fingerprint(path), Fingerprint(backup));
         return backup;
+    }
+
+    public void RestoreBackup(string path, string backup, string expectedFile, string expectedBackup)
+    {
+        if (!FindBackups(path).Contains(backup, StringComparer.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Choose a backup for the current configuration.");
+        byte[] contents = File.ReadAllBytes(backup);
+        if (contents.Length == 0 || Convert.ToHexString(SHA256.HashData(contents)) != expectedBackup)
+            throw new InvalidOperationException("The backup is empty or has changed. Reload settings first.");
+        if (Fingerprint(path) != expectedFile)
+            throw new InvalidOperationException("The file changed outside the app. Reload before restoring.");
+        if (File.Exists(path)) CreateBackup(path);
+        ReplaceContents(path, contents, NeedsProtection(contents));
     }
 
     public bool IsReadOnly(string path) => File.Exists(path) && File.GetAttributes(path).HasFlag(FileAttributes.ReadOnly);

@@ -10,11 +10,13 @@ if (!(Test-Path $iscc)) {
     $iscc = Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"
 }
 
-if (!$publish.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) {
-    throw "Refusing to clean a publish directory outside the project root."
+if (Test-Path -LiteralPath $publish) {
+    $existing = Get-Item -LiteralPath $publish -Force
+    if (!$existing.PSIsContainer -or $existing.FullName -ne [IO.Path]::GetFullPath($publish) -or
+        $existing.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
+        throw "Refusing to publish to an unexpected directory."
+    }
 }
-
-Remove-Item -LiteralPath $publish -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path $publish, $release | Out-Null
 
 dotnet build $project -c Release
@@ -25,6 +27,8 @@ if ($LASTEXITCODE -ne 0) { throw "Settings service smoke tests failed." }
 
 dotnet publish $project -c Release -r win-x64 --self-contained true -o $publish
 if ($LASTEXITCODE -ne 0) { throw "Application publish failed." }
+$publishedExe = Get-Item -LiteralPath (Join-Path $publish "FortniteGraphicsMasterUtility.exe")
+if ($publishedExe.Length -ge 100MB) { throw "Standalone executable is too large for the GitHub folder." }
 
 if (!(Test-Path $iscc)) {
     throw "Inno Setup compiler not found at $iscc"

@@ -9,6 +9,7 @@ public static class SettingsCatalog
 
     public static IReadOnlyList<QualityOption> QualityOptions { get; } =
     [
+        new(0, "Minimum / off"),
         new(1, "Low"),
         new(2, "Medium"),
         new(3, "High"),
@@ -46,14 +47,25 @@ public static class SettingsCatalog
         defaultCinematic["sg.TextureQuality"] = 3;
         defaultCinematic["sg.EffectsQuality"] = 3;
 
+        var competitive = Uniform(0);
+        competitive["sg.ViewDistanceQuality"] = 2;
+        competitive["sg.TextureQuality"] = 1;
+        competitive["sg.AntiAliasingQuality"] = 1;
+
         return
         [
             new("Low", "Quality tier 1 across the available settings.", false, false, Uniform(1)),
             new("Medium", "Balanced low-to-mid quality values.", false, false, Uniform(2)),
             new("High", "High quality with Lumen tier 3 values.", true, true, Uniform(3)),
             new("Epic", "Epic quality across every exposed setting.", true, true, Uniform(4)),
-            new("Default cinematic", "Recommended cinematic preset for normal matches.", true, true, defaultCinematic),
-            new("Photography", "Maxes every exposed quality value. Screenshots only.", true, true, Uniform(5), true)
+            new("Default cinematic", "Mixed tiers 3 and 5 for gameplay.", true, true, defaultCinematic, RequiresReadOnly: true),
+            new("Photography", "All quality settings at tier 5. Screenshots only.", true, true, Uniform(5), RequiresWarning: true, RequiresReadOnly: true),
+            new("Competitive", "View distance 2, textures and anti-aliasing 1. Other available tiers 0, Nanite and ray tracing off.", false, false, competitive)
         ];
     }
+
+    public static PresetDefinition? ProtectedPreset(Func<string, int?> valueForKey) =>
+        ProtectedPresets.FirstOrDefault(p => p.Values.All(pair => valueForKey(pair.Key) == pair.Value));
+
+    private static readonly PresetDefinition[] ProtectedPresets = CreatePresets().Where(p => p.RequiresReadOnly).ToArray();
 }

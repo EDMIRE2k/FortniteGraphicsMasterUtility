@@ -6,6 +6,8 @@ using Microsoft.Win32;
 
 namespace FortniteCinematicSettings.Services;
 
+public enum WindowMaterial { Glass, Mica, Solid }
+
 public static class MicaService
 {
     private const int DwmwaUseImmersiveDarkMode = 20;
@@ -22,9 +24,8 @@ public static class MicaService
     {
         try
         {
-            object? value = Registry.CurrentUser
-                .OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
-                ?.GetValue("EnableTransparency");
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+            object? value = key?.GetValue("EnableTransparency");
             return value is not int intValue || intValue != 0;
         }
         catch
@@ -52,28 +53,30 @@ public static class MicaService
         });
     }
 
-    public static bool Apply(Window window, bool darkMode)
+    public static WindowMaterial Apply(Window window, bool darkMode, WindowMaterial requested)
     {
         nint hwnd = new WindowInteropHelper(window).Handle;
         if (hwnd == nint.Zero)
         {
-            return false;
+            return WindowMaterial.Solid;
         }
 
         int dark = darkMode ? 1 : 0;
         int rounded = 2;
-        int mica = 2;
-        int enabled = 1;
+        bool transparent = requested != WindowMaterial.Solid && !SystemParameters.HighContrast && IsTransparencyEnabled();
+        int backdrop = !transparent ? 1 : requested == WindowMaterial.Glass ? 3 : 2;
         var margins = new Margins { Left = -1, Right = -1, Top = -1, Bottom = -1 };
 
         DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkMode, ref dark, sizeof(int));
         DwmSetWindowAttribute(hwnd, DwmwaWindowCornerPreference, ref rounded, sizeof(int));
         DwmExtendFrameIntoClientArea(hwnd, ref margins);
 
-        int result = DwmSetWindowAttribute(hwnd, DwmwaSystemBackdropType, ref mica, sizeof(int));
+        int result = DwmSetWindowAttribute(hwnd, DwmwaSystemBackdropType, ref backdrop, sizeof(int));
         if (result != 0)
         {
+            int enabled = transparent ? 1 : 0;
             result = DwmSetWindowAttribute(hwnd, DwmwaMicaEffect, ref enabled, sizeof(int));
+            backdrop = enabled == 1 ? 2 : 1;
         }
 
         window.Background = Brushes.Transparent;
@@ -82,7 +85,8 @@ public static class MicaService
             source.CompositionTarget.BackgroundColor = Colors.Transparent;
         }
 
-        return result == 0 && IsTransparencyEnabled();
+        if (result != 0 || backdrop == 1) return WindowMaterial.Solid;
+        return backdrop == 3 ? WindowMaterial.Glass : WindowMaterial.Mica;
     }
 
     [StructLayout(LayoutKind.Sequential)]

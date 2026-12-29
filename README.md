@@ -1,18 +1,81 @@
 # Fortnite Graphics Master Utility
 
-A native Windows app for configuring Fortnite's graphics, switching rendering modes, and managing backups of `GameUserSettings.ini`.
+**By EDMIRE from Admiration Studios**
 
-<img width="1536" height="1169" alt="image" src="https://github.com/user-attachments/assets/8cf81685-b67d-4f16-a224-6d9494ce1707" />
+A native Windows utility for switching Fortnite rendering modes, adjusting graphics quality, comparing edits, and restoring backups. Optional Windows and NVIDIA optimizations have a separate preview and undo workflow.
 
+[Installer](https://github.com/EDMIRE2k/FortniteGraphicsMasterUtility/releases/download/v3.3.0/FortniteGraphicsMasterUtility-SETUP.exe) | [Standalone app](https://github.com/EDMIRE2k/FortniteGraphicsMasterUtility/releases/download/v3.3.0/FortniteGraphicsMasterUtility-STANDALONE.exe) | [9-second preview](Screenshots/graphics-utility.mp4) | [SHA-256 checksums](https://github.com/EDMIRE2k/FortniteGraphicsMasterUtility/releases/download/v3.3.0/SHA256SUMS.txt)
 
-## What's new in version 3
+![Graphics view](Screenshots/app-preview.png)
 
-- Redesigned Windows Fluent interface with Mica, native window controls, and remembered system, light, or dark appearance.
-- Separate Graphics, Changes, and File & recovery views.
-- DirectX 12 and Performance Mode selection.
-- Apply, status, and GPU warnings stay pinned at the bottom while settings scroll.
-- Changes view shows the exact values that will be written.
-- Existing values outside the 1-5 selection range are preserved until changed.
+## What's new in version 3.3
+
+- **Read Only** is now on Graphics, directly below the preset. Default cinematic and Photography automatically require it. The file is not changed until you select **Apply settings**.
+- **Quality settings** has a searchable list of 15 controls. Search by name or INI key, show only changed fields, or use the undo arrow to reset a single value.
+- **Changes** compares saved and pending values side by side. Switch to **INI text** to review or copy only the lines that will change.
+- **File & recovery** lets you select an older backup. Restoring also backs up the current file first.
+- **Appearance** includes Windows Glass, Mica, or Solid backgrounds, adjustable tint, six accent colors, light and dark themes, and two row sizes. Animations can be Normal, Snappy, or Off.
+
+[Light theme](Screenshots/app-light.png) | [Quality settings](Screenshots/quality.png) | [Changes](Screenshots/changes.png) | [Appearance](Screenshots/appearance.png)
+
+## Quick start
+
+1. Close Fortnite and open the utility. It looks for `%LOCALAPPDATA%\FortniteGame\Saved\Config\WindowsClient\GameUserSettings.ini`. If it is missing, launch Fortnite once or use **File & recovery > Choose file**.
+2. Select **DirectX 12** or **Performance**, then pick a preset or edit individual settings. For the full cinematic effects use DirectX 12.
+3. Check **Read Only** and review **Changes**. Read Only protects the entire file, so Fortnite also cannot save unrelated settings while locked.
+4. Select **Apply settings**, then launch Fortnite. **Discard** reloads the saved values without writing anything.
+
+### Checking a Fortnite update
+
+Launch Fortnite after updating, close the game, then select **File & recovery > Check build**. The report reads the saved file, not pending edits. It checks for the 15 quality fields, Nanite, ray tracing and two renderer fields. For the standard configuration path it also reads up to 6 MiB from the beginning and end of the latest local `FortniteGame.log`. No logs are uploaded or copied into backups. A manually selected nonstandard file gets an INI-only check.
+
+The last logged build may predate a new installation. Quality can vary by mode, and a session may predate your saved edits. A missing key or a different log value is a reason to review, not a command to change it. A `Cine` section is a named engine tier, not proof that every field supports numeric value 5.
+
+### Frame rate and motion
+
+Gameplay FPS targets range from 30 to 360 plus Unlimited (`FrameRateLimit=0.000000`). The utility leaves `FrontendFrameRateLimit`, resolution, upscaling, and frame generation alone. V-Sync may limit FPS to your display refresh rate. Test a cap in a match, not the lobby. [Epic's frame-rate guidance](https://www.epicgames.com/help/c-34254770/c-38015632/a17266354?lang=en-US).
+
+**Competitive** sets view distance to 2, textures and anti-aliasing to 1, and other available quality tiers to 0. It turns off Nanite and ray tracing. It does not force Performance Mode, change the FPS cap, or modify Windows. Performance Mode still excludes full-renderer lighting fields. Lumen Fix excludes frame and motion edits.
+
+## Native Windows interface
+
+The Apply button, status and GPU warning stay visible while settings scroll. **Ctrl+F** opens quality search. **Esc** clears the search. Scrolling over a closed dropdown scrolls the page without changing the selected value.
+
+Appearance preferences are stored separately from the game in `%LOCALAPPDATA%\FortniteGraphicsMasterUtility\appearance.json`. The app follows Windows transparency, contrast, and animation preferences. **Reset appearance** restores the app defaults without touching the game.
+
+## Fortnite optimizer
+
+![Fortnite optimizer](Screenshots/optimizer-preview.png)
+
+The optimizer is optional. Close Fortnite, open **Fortnite optimizer**, choose options, and select **Scan**. Review the current and proposed values before selecting **Back up & optimize**. Windows may ask for administrator approval for this same app; no separate tools are opened or installed. Approve using the same Windows account.
+
+| Option | Exact change | Default |
+| --- | --- | --- |
+| Windows power plan | Switch an active built-in Balanced or Power saver plan to an existing High Performance plan, on AC power only. Custom/advanced plans and unsupported systems are skipped. No plans are created or edited. | On |
+| Pause Downloaded Maps Manager | Stop `MapsBroker` if running. Pauses offline map downloads; does not change its startup type. | On |
+| Pause SysMain | Stop `SysMain` if running. May reduce preloading work but can slow app launches; does not change its startup type. | Off |
+| NVIDIA maximum performance | Set Fortnite's **Power management mode** to **Prefer maximum performance**, public driver setting `0x1057EB71 = 1`. | On |
+| NVIDIA texture filtering | Set Fortnite's **Texture filtering - Quality** to **High performance**, public driver setting `0x00CE2691 = 20`. Can reduce visual quality; support varies by renderer and driver. | Off |
+
+NVIDIA changes use the installed driver's public NVAPI profile interface. These are the same profile settings shown by NVIDIA Profile Inspector, not a separate collection of hidden tweaks. Only a recognized, built-in Fortnite profile is eligible; global driver settings are not changed. Missing NVIDIA drivers, unavailable profiles, and unsupported options are reported and skipped. Windows options remain usable on other GPU brands.
+
+**Microsoft Store, Xbox, Game Bar, Windows Update, Defender, networking, and audio services are not disabled or reconfigured.** No apps are removed. The optimizer does not change security settings, boot options, CPU affinity, timer settings, or Windows service startup types. The only services it can stop are the two listed above.
+
+Performance is workload-dependent. Fewer background tasks do not guarantee higher FPS or CPU performance. High Performance and NVIDIA maximum-performance settings can increase heat and power consumption. Windows can restart paused services; power-plan and NVIDIA changes persist until changed or undone. Nothing runs in the background to reapply tweaks.
+
+### Optional Performance Mode / lowest settings
+
+**Also enable Performance Mode and lowest settings** is unchecked by default. With it off, the optimizer neither writes `GameUserSettings.ini` nor applies staged Graphics edits.
+
+With it on, the exact preview includes `PreferredRHI=dx12`, `PreferredFeatureLevel=es31`, all 15 exposed numeric quality fields set to `0`, and Nanite and ray tracing turned off. This lowest/off target is separate from the Graphics tab's named 1-5 presets. Resolution, upscaling, and unrelated INI fields stay unchanged. Apply or discard pending Graphics edits first. Fortnite may clamp or ignore unsupported configuration values.
+
+### Optimizer backup and undo
+
+Original Windows/NVIDIA values are saved **before** the first write, and each change is verified. **Undo / restore** restores them, including whether a NVIDIA setting originally inherited its value instead of using a Fortnite override. An unsuccessful apply attempts rollback; unresolved recovery entries are retained. A new run cannot overwrite a pending backup.
+
+The optional Fortnite edit has its own exact-file backup and restores the original read-only state. If settings changed outside the optimizer, undo leaves conflicting values untouched and reports them rather than overwriting newer edits. Windows/NVIDIA and Fortnite recovery are handled independently.
+
+Backups and the last apply/undo log are stored in `%LOCALAPPDATA%\FortniteGraphicsMasterUtility\Optimizer`. Keep this folder until you have undone any changes. The Windows/NVIDIA backup belongs to the current PC and Windows account; it is not a full Windows image or system restore point. Undo before uninstalling or moving to a different PC.
 
 ## Rendering modes
 
@@ -23,15 +86,17 @@ A native Windows app for configuring Fortnite's graphics, switching rendering mo
 
 Close Fortnite, choose a mode, then select **Apply settings**. The change takes effect the next time Fortnite starts. Switching modes alone preserves unrelated quality settings.
 
-Performance here means the current DX12 Performance renderer. Epic Launcher rendering arguments can override the INI. If the mode does not stick, check the launcher's additional command-line arguments. [Epic's rendering mode guidance](https://www.epicgames.com/help/en-US/c-202300000001636/c-202300000001719/a202300000013484).
+Performance here means the DX12 Performance renderer. Epic Launcher rendering arguments can override the INI. If the mode does not stick, check the launcher's additional command-line arguments. [Epic's rendering mode guidance](https://www.epicgames.com/help/c-34254770/c-Trending_0/a22616652?lang=en-US).
 
 ## Quality and presets
 
 Adjust view distance, anti-aliasing, shadows, global illumination, reflections, post processing, textures, effects, foliage, shading, landscape, and the exposed Lumen quality fields.
 
-The existing scale is retained: **1 Low, 2 Medium, 3 High, 4 Epic, 5 Cinematic**. These labels represent this utility's INI values; Fortnite may interpret or clamp them differently between versions. A current game value such as `0` remains available and is not silently increased.
+The utility uses **0 Minimum/off, 1 Low, 2 Medium, 3 High, 4 Epic, 5 Cinematic**. These are utility labels, not guaranteed in-game equivalents. Fortnite may interpret or clamp them differently between versions.
 
-Presets include Low, Medium, High, Epic, Default cinematic, and Photography. Default cinematic uses value 5 except for view distance, anti-aliasing, textures, and effects, which use 3. Photography sets every exposed quality value to 5 and should be used only for screenshots: certain outfits can cause severe visual glitches and large performance drops.
+Presets include Low, Medium, High, Epic, Default cinematic, Photography, and Competitive. Default cinematic uses value 5 except for view distance, anti-aliasing, textures, and effects, which use 3. Photography requests 5 for every available quality value and should be used only for screenshots: certain outfits can cause severe visual glitches and large performance drops.
+
+**Default cinematic and Photography require Read Only.** Selecting either preset automatically turns it on and locks the switch. Returning to a regular preset makes it optional again. Selecting **Custom / current** from a preset reloads saved quality and lighting values without discarding separate FPS or motion edits.
 
 ## Lumen Fix
 
@@ -51,22 +116,15 @@ It requests lighting settings through the configuration file; it cannot add hard
 
 ## Installation and use
 
-Run the installer or standalone app from the supplied Releases folder. No separate .NET installation is required. Windows 11 is recommended for Mica; a solid background is used when the backdrop is unavailable.
-
-1. Close Fortnite.
-2. Open the utility. It detects your Windows user's Fortnite configuration.
-3. Choose a renderer and a preset, or edit individual settings.
-4. Review the Changes view.
-5. In File & recovery, enable read-only protection if you want to retain your edits.
-6. Apply and start Fortnite.
-
-Use **Choose file** when the automatic location is unavailable. **Discard** reloads the saved file without applying pending edits.
+Run the x64 installer or standalone executable from the Releases folder. No separate .NET installation is required. Windows 11 is recommended for Glass and Mica. The app falls back to a solid background when transparency is unavailable.
 
 ## Backups and protection
 
-A complete timestamped backup is made beside the INI before every apply. **Restore latest backup** restores the previous file and removes read-only protection. Older utility backups remain discoverable.
+A timestamped backup is made beside the INI before every apply. In **File & recovery > Backup history**, choose a timestamp and select **Restore**. Restoring replaces the whole INI and saves the current copy first. Older utility backups are recognized.
 
-Read-only protection helps prevent Fortnite from overwriting edits, but also prevents it from saving other settings. Use **Unlock file now** when needed.
+A restored Cinematic or Photography configuration stays read-only. Other restored files are writable. If the utility finds an existing unprotected Cinematic or Photography configuration, it stages protection without changing the file on launch. Select **Apply settings** to protect it.
+
+To unlock a protected preset, choose a different preset, turn off **Read Only**, then apply. For ordinary locked configurations, **Unlock file now** is also available in File & recovery. Read Only helps prevent resets; it cannot force the game to support an unavailable setting.
 
 The app preserves file encoding, line endings, comments, and unrelated settings. It blocks applying while Fortnite is running and asks you to reload if the file changed outside the app.
 
@@ -74,7 +132,7 @@ The app preserves file encoding, line endings, comments, and unrelated settings.
 
 Cinematic and Photography settings can be extremely demanding. DLSS or another supported upscaler is recommended, especially below RTX 4090 / 5090 class hardware. Actual performance depends on resolution, hardware, scene complexity, and Fortnite version.
 
-The utility edits the local configuration file only. It is not affiliated with or endorsed by Epic Games.
+Graphics edits affect the local configuration file; the optional optimizer changes only the Windows/NVIDIA targets documented above. The utility is not affiliated with or endorsed by Epic Games or NVIDIA.
 
 ## Building
 
@@ -86,10 +144,14 @@ Install the .NET 10 SDK and Inno Setup 6, then run:
 
 Outputs are `publish/FortniteGraphicsMasterUtility.exe` and `release/FortniteGraphicsMasterUtility-Setup.exe`.
 
-The build runs temporary-fixture settings tests. Optional native UI checks:
+The build runs temporary-fixture settings tests and simulated optimizer apply/undo tests. Optional native UI checks:
 
 ```powershell
 dotnet run --project tests/FortniteCinematicSettings.Tests -c Release -- --ui release/ui-verification
 ```
 
-These checks cover renderer switching, backups, Lumen isolation, theme dropdowns, and the pinned footer at multiple window sizes and simulated 150% scaling. They do not launch Fortnite or change your real configuration.
+These checks cover session log comparisons, custom frame limits, renderer switching, backups, Lumen and optimizer isolation, rollback, undo conflicts, mandatory preset protection, backup history, search and reset, rapid navigation, light and dark dropdowns, and pinned footers at multiple window sizes and simulated 150% and 200% scaling. They do not launch Fortnite or change your real configuration or system settings.
+
+An optional `--build-probe` reads the standard INI and latest local game log, prints a restricted graphics report and compares the two INI loading paths over 100 iterations. This measures utility work, not game FPS.
+
+For an optional read-only native power/service/NVIDIA probe, add `--optimizer-probe` after `--`. To also exercise the read-only scan UI, use `--optimizer-ui-probe --ui release/ui-verification`. Native system writes and UAC approval are not automated by the test suite.

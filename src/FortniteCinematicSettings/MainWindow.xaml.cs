@@ -6,7 +6,7 @@ using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
-using System.Windows.Media;
+using System.Windows.Input;
 using FortniteCinematicSettings.Models;
 using FortniteCinematicSettings.Services;
 using Microsoft.Win32;
@@ -15,12 +15,13 @@ namespace FortniteCinematicSettings;
 
 public partial class MainWindow : Window
 {
-    private readonly IniSettingsService _ini = new();
+    private readonly IniSettingsService _ini;
     private readonly ObservableCollection<QualitySetting> _settings = new(SettingsCatalog.CreateQualitySettings());
     private readonly HashSet<string> _edited = new();
     private readonly IReadOnlyList<PresetDefinition> _presets;
     private readonly ICollectionView _view;
     private readonly bool _persistPreferences;
+    private readonly Func<string, string, bool>? _confirm;
     private readonly string _themePath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FortniteGraphicsMasterUtility", "theme.txt");
     private IReadOnlyDictionary<string, string> _baseline = new Dictionary<string, string>();
@@ -29,6 +30,11 @@ public partial class MainWindow : Window
     private string _fingerprint = "";
     private RenderingMode? _savedMode;
     private bool _baselineReadOnly;
+    private bool _baselineProtected;
+    private bool _preferredReadOnly;
+    private bool _syncingProtection;
+    private PresetDefinition? _protectedPreset;
+    private bool _fileLoaded;
     private bool _featuresEdited;
     private bool _dx12Nanite;
     private bool _dx12RayTracing;
@@ -37,15 +43,19 @@ public partial class MainWindow : Window
 
     public MainWindow() : this(null) { }
 
-    public MainWindow(string? configPath, bool persistPreferences = true)
+    public MainWindow(string? configPath, bool persistPreferences = true, IniSettingsService? ini = null,
+        Func<string, string, bool>? confirm = null)
     {
+        _ini = ini ?? new();
         _configPath = configPath ?? _ini.DefaultConfigPath;
         _persistPreferences = persistPreferences;
+        _confirm = confirm;
         InitializeComponent();
         _presets = new[] { new PresetDefinition("Custom / current", "Individual values from your configuration.", false, false, new Dictionary<string, int>()) }
             .Concat(SettingsCatalog.CreatePresets()).ToArray();
         _view = CollectionViewSource.GetDefaultView(_settings);
         _view.Filter = item => item is QualitySetting setting &&
+            (ChangedQuality.IsChecked != true || _plan.Any(change => change.Key == setting.Key)) &&
             (setting.Name.Contains(SearchBox.Text.Trim(), StringComparison.OrdinalIgnoreCase) ||
              setting.Key.Contains(SearchBox.Text.Trim(), StringComparison.OrdinalIgnoreCase) ||
              setting.Description.Contains(SearchBox.Text.Trim(), StringComparison.OrdinalIgnoreCase));
@@ -56,16 +66,10 @@ public partial class MainWindow : Window
             {
                 if (!_ready || _updating || args.PropertyName != nameof(QualitySetting.Value)) return;
                 _edited.Add(setting.Key);
-                PresetBox.SelectedIndex = 0;
-                UpdatePlan();
+                MarkCustom();
             };
 
-        if (_persistPreferences)
-        {
-            try { if (File.Exists(_themePath) && int.TryParse(File.ReadAllText(_themePath), out int theme)) ThemeBox.SelectedIndex = Math.Clamp(theme, 0, 2); }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-        }
+        LoadAppearance();
         var work = SystemParameters.WorkArea;
         MinWidth = Math.Min(MinWidth, work.Width);
         MinHeight = Math.Min(MinHeight, work.Height);
@@ -77,117 +81,206 @@ public partial class MainWindow : Window
             MicaService.Attach(this, ApplyTheme);
             ApplyTheme();
         };
-        SizeChanged += (_, _) => NavigationColumn.Width = new GridLength(ActualWidth < 1000 ? 196 : 226);
+        Shell.SizeChanged += (_, _) => NavigationColumn.Width = new GridLength(Shell.ActualWidth < 880 ? 196 : 216);
+        InitializeMotion();
         Closing += OnClosing;
         ApplyTheme();
         LoadFile();
+        InitializeOptimizer();
     }
 
     private RenderingMode? SelectedMode => PerformanceChoice.IsChecked == true ? RenderingMode.Performance :
         Dx12Choice.IsChecked == true ? RenderingMode.DirectX12 : null;
     private bool IsLumen => LumenFixCheck.IsChecked == true;
-    private bool ProtectionChangedOnDisk => File.Exists(_configPath) && (ReadOnlyCheck.IsChecked == true) != _baselineReadOnly;
+    private bool TargetReadOnly => _protectedPreset is not null || _preferredReadOnly;
+    private bool ProtectionChangedOnDisk => _fileLoaded && TargetReadOnly != _baselineReadOnly;
     private bool HasChanges => _plan.Count > 0 || ProtectionChangedOnDisk;
+    private bool HasUserEdits => _plan.Count > 0 || (ProtectionChangedOnDisk && !_baselineProtected);
 
-    private void LoadFile()
+    private void MarkCustom()
+    {
+        _updating = true;
+        PresetBox.SelectedIndex = 0;
+        PresetDescriptionText.Text = "Custom quality settings.";
+        _updating = false;
+        UpdatePlan();
+    }
+
+    private void ResetQuality()
+    {
+        foreach (var setting in _settings)
+        {
+            var saved = _baseline.GetValueOrDefault(IniSettingsService.Address(setting.Section, setting.Key));
+            setting.Value = int.TryParse(saved, out var value) ? value : 3;
+        }
+        _dx12Nanite = bool.TryParse(Saved("bUseNanite"), out var nanite) && nanite;
+        _dx12RayTracing = bool.TryParse(Saved("bRayTracing"), out var tracing) && tracing;
+        NaniteCheck.IsChecked = SelectedMode != RenderingMode.Performance && _dx12Nanite;
+        RayTracingCheck.IsChecked = SelectedMode != RenderingMode.Performance && _dx12RayTracing;
+        _edited.Clear();
+        _featuresEdited = false;
+    }
+
+    private void ResetQualityClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: QualitySetting { IsAvailable: true } setting }) return;
+        _updating = true;
+        _edited.Remove(setting.Key);
+        string? saved = _baseline.GetValueOrDefault(IniSettingsService.Address(setting.Section, setting.Key));
+        setting.Value = int.TryParse(saved, out int value) ? value : 3;
+        _updating = false;
+        MarkCustom();
+    }
+
+    private bool LoadFile(bool preservePreference = false)
     {
         try
         {
             _updating = true;
-            _baseline = _ini.ReadValues(_configPath);
-            _fingerprint = _ini.Fingerprint(_configPath);
-            _savedMode = _ini.ReadRenderingMode(_configPath);
+            var snapshot = _ini.ReadSnapshot(_configPath);
+            _fileLoaded = snapshot.Fingerprint.Length != 0;
+            _baseline = snapshot.Values;
+            _fingerprint = snapshot.Fingerprint;
+            _savedMode = snapshot.Mode;
+            LoadFrameSettings();
+            ResetBuildCheck();
             _baselineReadOnly = _ini.IsReadOnly(_configPath);
-            foreach (var setting in _settings)
-            {
-                if (_baseline.TryGetValue(IniSettingsService.Address(setting.Section, setting.Key), out var raw) && int.TryParse(raw, out int value))
-                    setting.Value = value;
-                else setting.Value = 3;
-            }
-            bool Flag(string key) => _baseline.TryGetValue(IniSettingsService.Address(SettingsCatalog.MainSection, key), out var value)
-                && value.Equals("True", StringComparison.OrdinalIgnoreCase);
-            _dx12Nanite = Flag("bUseNanite");
-            _dx12RayTracing = Flag("bRayTracing");
-            NaniteCheck.IsChecked = _savedMode != RenderingMode.Performance && _dx12Nanite;
-            RayTracingCheck.IsChecked = _savedMode != RenderingMode.Performance && _dx12RayTracing;
-            ReadOnlyCheck.IsChecked = _baselineReadOnly;
+            _baselineProtected = IniSettingsService.ProtectedPreset(_baseline) is not null;
+            if (!preservePreference || !_baselineProtected) _preferredReadOnly = _baselineReadOnly;
             LumenFixCheck.IsChecked = false;
             Dx12Choice.IsChecked = _savedMode == RenderingMode.DirectX12;
             PerformanceChoice.IsChecked = _savedMode == RenderingMode.Performance;
+            ResetQuality();
             PresetBox.SelectedItem = _presets.Skip(1).FirstOrDefault(p =>
                 p.Nanite == NaniteCheck.IsChecked && p.RayTracing == RayTracingCheck.IsChecked &&
-                _settings.All(s => p.Values[s.Key] == s.Value)) ?? _presets[0];
+                _settings.All(s => _baseline.ContainsKey(IniSettingsService.Address(s.Section, s.Key)) && p.Values[s.Key] == s.Value)) ?? _presets[0];
             PresetDescriptionText.Text = ((PresetDefinition)PresetBox.SelectedItem).Description;
-            _edited.Clear();
-            _featuresEdited = false;
             ConfigPathBox.Text = _configPath;
             RefreshFileState();
             _updating = false;
             UpdateAvailability();
             UpdatePlan();
+            return true;
         }
         catch (Exception ex)
         {
             _updating = false;
-            ApplyButton.IsEnabled = false;
+            _fileLoaded = false;
+            _fingerprint = "";
+            ConfigPathBox.Text = _configPath;
+            FileStatus.Text = "Config unavailable";
+            FileStatus.SetResourceReference(TextBlock.ForegroundProperty, "WarningBrush");
+            StatusIcon.Text = "\uE7BA";
+            ApplyButton.IsEnabled = UndoButton.IsEnabled = UnlockButton.IsEnabled = ReadOnlyCheck.IsEnabled = false;
+            GraphicsPage.IsEnabled = QualityPage.IsEnabled = false;
             Notify(ex.Message, true);
+            return false;
         }
     }
 
     private void RefreshFileState()
     {
-        bool exists = File.Exists(_configPath);
-        FileStatus.Text = exists ? "Config connected" : "Config not found";
-        FileStatus.Foreground = (Brush)FindResource(exists ? "SuccessBrush" : "WarningBrush");
+        bool exists = _fileLoaded;
+        GraphicsPage.IsEnabled = QualityPage.IsEnabled = true;
+        FileStatus.Text = !exists ? "Config missing" : _baselineReadOnly ? "Config locked" : "Config connected";
+        FileStatus.SetResourceReference(TextBlock.ForegroundProperty, exists ? "SuccessBrush" : "WarningBrush");
+        StatusIcon.Text = !exists ? "\uE7BA" : _baselineReadOnly ? "\uE72E" : "\uE73E";
         SavedModeText.Text = _savedMode switch
         {
             RenderingMode.Performance => "Saved: Performance",
             RenderingMode.DirectX12 => "Saved: DirectX 12",
             _ => "Saved: other / not set"
         };
-        ProtectionText.Text = !exists ? "No configuration file selected." : _ini.IsReadOnly(_configPath) ? "File status: read-only" : "File status: writable";
+        ProtectionText.Text = !exists ? "No configuration file selected." : _baselineReadOnly ? "File status: read-only" : "File status: writable";
         OpenFolderButton.IsEnabled = Directory.Exists(Path.GetDirectoryName(_configPath));
-        UnlockButton.IsEnabled = exists && _ini.IsReadOnly(_configPath);
-        var backups = _ini.FindBackups(_configPath);
-        UndoButton.IsEnabled = backups.Count > 0;
-        BackupText.Text = backups.Count == 0 ? "No backups yet." :
-            $"{backups.Count} backup(s). Latest: {File.GetLastWriteTime(backups[0]):g}";
+        LoadBackupHistory();
+    }
+
+    private void UpdateProtection()
+    {
+        // Evaluate the actual output, including values left untouched by Performance or Lumen Fix.
+        var pending = new Dictionary<string, string>(_baseline, StringComparer.OrdinalIgnoreCase);
+        foreach (var change in _plan) pending[IniSettingsService.Address(change.Section, change.Key)] = change.After;
+        _protectedPreset = !IsLumen && PresetBox.SelectedItem is PresetDefinition { RequiresReadOnly: true } preset
+            ? preset : IniSettingsService.ProtectedPreset(pending);
+        bool required = _protectedPreset is not null;
+        _syncingProtection = true;
+        try { ReadOnlyCheck.IsChecked = TargetReadOnly; }
+        finally { _syncingProtection = false; }
+        ReadOnlyCheck.IsEnabled = _fileLoaded && !required;
+        UnlockButton.IsEnabled = _fileLoaded && _baselineReadOnly && !_baselineProtected && !required;
+        ProtectionRequiredLabel.Visibility = Show(required);
+        ReadOnlyHint.Text = required
+            ? "Prevents Fortnite from resetting this preset. Other in-game settings cannot be saved."
+            : "Recommended to prevent resets. Fortnite cannot save other settings while locked.";
+        if (_baselineProtected && _baselineReadOnly)
+            ProtectionText.Text = "To unlock, select another preset, turn off Read Only, then apply.";
     }
 
     private void UpdateAvailability()
     {
         bool performance = SelectedMode == RenderingMode.Performance;
+        _updating = true;
+        NaniteCheck.IsChecked = IsLumen ? bool.TryParse(Saved("bUseNanite"), out var enabled) && enabled : !performance && _dx12Nanite;
+        RayTracingCheck.IsChecked = IsLumen || (!performance && _dx12RayTracing);
+        _updating = false;
+        PresetDescriptionText.Text = IsLumen ? "Preset paused while Lumen Fix is active." :
+            PresetBox.SelectedItem is PresetDefinition preset ? preset.Description : "";
         PresetBox.IsEnabled = !IsLumen;
         Dx12Choice.IsEnabled = PerformanceChoice.IsEnabled = !IsLumen;
         NaniteCheck.IsEnabled = RayTracingCheck.IsEnabled = !IsLumen && !performance;
-        SearchBox.IsEnabled = !IsLumen;
+        LumenFixCheck.IsEnabled = _savedMode == RenderingMode.DirectX12 && SelectedMode == RenderingMode.DirectX12;
+        LumenDescription.Text = LumenFixCheck.IsEnabled
+            ? "Only applies tier 3 global illumination and ray tracing."
+            : "Requires DirectX 12 to be selected and saved first.";
+        FrameControls.IsEnabled = !IsLumen;
         foreach (var setting in _settings) setting.IsAvailable = !IsLumen && (!performance || !IniSettingsService.RequiresFullRenderer(setting));
-        _view.Refresh();
-        RendererHint.Text = IsLumen ? "Lumen Fix is exclusive. Rendering mode and quality changes are excluded." :
-            performance ? "Nanite, ray tracing and Lumen controls are unavailable in Performance Mode." :
-            SelectedMode is null ? "Choose a rendering mode to apply graphics changes." :
-            "Full DX12 rendering with Nanite, Lumen and ray tracing options.";
+        RendererHint.Text = IsLumen ? "Locked while Lumen Fix is active." :
+            performance ? "Lightweight DX12 without Nanite or ray tracing." :
+            SelectedMode is null ? "Choose a mode before applying graphics edits." :
+            "Full graphics with Nanite and Lumen support.";
         ApplyLabel.Text = IsLumen ? "Apply Lumen Fix" : "Apply settings";
     }
 
     private void UpdatePlan()
     {
         if (!_ready || _updating) return;
+        OperationText.Visibility = Visibility.Collapsed;
         var plan = _ini.CreatePlan(_baseline, _settings.Where(s => _edited.Contains(s.Key)),
             NaniteCheck.IsChecked == true, RayTracingCheck.IsChecked == true, SelectedMode, IsLumen);
         bool changedToPerformance = SelectedMode == RenderingMode.Performance && SelectedMode != _savedMode;
-        _plan = plan.Where(c => IsLumen || c.Key is not ("bUseNanite" or "bRayTracing") || _featuresEdited || changedToPerformance).ToArray();
-        ChangesList.ItemsSource = _plan;
+        var changes = plan.Where(c => IsLumen || c.Key is not ("bUseNanite" or "bRayTracing") || _featuresEdited || changedToPerformance).ToList();
+        if (!IsLumen) AppendFrameChanges(changes);
+        _plan = changes;
+        foreach (var setting in _settings)
+        {
+            var change = _plan.FirstOrDefault(c => c.Key == setting.Key);
+            setting.ResetHint = change is not null && setting.IsAvailable ? $"Reset {setting.Name} to saved value: {change.Before}" : null;
+            setting.InactiveValue = null;
+            if (!setting.IsAvailable)
+            {
+                string? raw = change?.After ?? _baseline.GetValueOrDefault(IniSettingsService.Address(setting.Section, setting.Key));
+                setting.InactiveValue = int.TryParse(raw, out var value)
+                    ? SettingsCatalog.QualityOptions.FirstOrDefault(o => o.Value == value)?.DisplayName ?? value.ToString()
+                    : "Not set";
+            }
+        }
+        UpdateProtection();
+        UpdateReview();
+        FilterQuality();
         int count = _plan.Count + (ProtectionChangedOnDisk ? 1 : 0);
         NavChangeCount.Text = count > 0 ? count.ToString() : "";
+        ChangeBadge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
         PendingText.Text = count == 0 ? "No pending changes" : $"{count} pending change{(count == 1 ? "" : "s")}";
-        ChangesSummary.Text = count == 0 ? "Your configuration is up to date." :
-            $"{_plan.Count} INI value(s) will change." +
-            (ProtectionChangedOnDisk ? $" File protection will be {(ReadOnlyCheck.IsChecked == true ? "enabled" : "disabled")}." : "");
+        ChangesSummary.Text = count == 0 ? "Nothing to review." :
+            $"{count} pending change{(count == 1 ? "" : "s")}" +
+            (ProtectionChangedOnDisk ? $" including file protection ({(TargetReadOnly ? "read-only" : "writable")})." : ".");
         bool rendererChanged = _plan.Any(c => c.Section == IniSettingsService.RendererSection);
-        ApplyHint.Text = rendererChanged ? "Restart Fortnite after applying." : "A backup is created before applying.";
-        DiscardButton.IsEnabled = HasChanges;
-        ApplyButton.IsEnabled = File.Exists(_configPath) && HasChanges && (SelectedMode.HasValue || IsLumen);
+        ApplyHint.Text = !_fileLoaded ? "Choose a file in File & recovery." :
+            _protectedPreset is not null && ProtectionChangedOnDisk ? "Apply to back up and lock the file." :
+            rendererChanged ? "Restart Fortnite after applying." : "Automatic backup before applying.";
+        DiscardButton.IsEnabled = HasUserEdits;
+        ApplyButton.IsEnabled = _fileLoaded && HasChanges && (SelectedMode.HasValue || _plan.Count == 0);
         var text = new StringBuilder();
         foreach (var group in _plan.GroupBy(x => x.Section))
         {
@@ -196,20 +289,15 @@ public partial class MainWindow : Window
             text.AppendLine();
         }
         PreviewBox.Text = text.Length == 0 ? "; No INI value changes." : text.ToString();
-        bool photo = _settings.All(s => s.Value == 5) && SelectedMode != RenderingMode.Performance && !IsLumen;
+        bool photo = _protectedPreset?.RequiresWarning == true;
         WarningText.Text = IsLumen ? "Lumen Fix cannot add missing hardware support. Visual quality and performance depend on the GPU and game version." :
             photo ? "Photography: screenshots only. Certain outfits can cause severe visual glitches and performance drops. Upscaling recommended." :
-            "GPU warning: Cinematic values are very demanding. Use DLSS or another upscaler, especially below RTX 4090 / 5090 class.";
+            "Cinematic settings demand a powerful GPU. Use DLSS or upscaling, especially below RTX 4090 / 5090.";
     }
 
     private void RendererChanged(object sender, RoutedEventArgs e)
     {
         if (!_ready || _updating) return;
-        OperationText.Visibility = Visibility.Collapsed;
-        _updating = true;
-        NaniteCheck.IsChecked = SelectedMode != RenderingMode.Performance && _dx12Nanite;
-        RayTracingCheck.IsChecked = SelectedMode != RenderingMode.Performance && _dx12RayTracing;
-        _updating = false;
         UpdateAvailability();
         UpdatePlan();
     }
@@ -218,7 +306,14 @@ public partial class MainWindow : Window
     {
         if (!_ready || _updating || IsLumen || PresetBox.SelectedItem is not PresetDefinition preset) return;
         PresetDescriptionText.Text = preset.Description;
-        if (preset.Values.Count == 0) return;
+        if (preset.Values.Count == 0)
+        {
+            _updating = true;
+            ResetQuality();
+            _updating = false;
+            UpdatePlan();
+            return;
+        }
         _updating = true;
         foreach (var setting in _settings)
         {
@@ -234,7 +329,6 @@ public partial class MainWindow : Window
         RayTracingCheck.IsChecked = SelectedMode != RenderingMode.Performance && preset.RayTracing;
         _featuresEdited = true;
         _updating = false;
-        _view.Refresh();
         UpdatePlan();
     }
 
@@ -244,52 +338,94 @@ public partial class MainWindow : Window
         _featuresEdited = true;
         _dx12Nanite = NaniteCheck.IsChecked == true;
         _dx12RayTracing = RayTracingCheck.IsChecked == true;
-        PresetBox.SelectedIndex = 0;
-        UpdatePlan();
+        MarkCustom();
     }
 
-    private void ProtectionChanged(object sender, RoutedEventArgs e) => UpdatePlan();
+    private void ProtectionChanged(object sender, RoutedEventArgs e)
+    {
+        if (!_ready || _updating || _syncingProtection) return;
+        if (_protectedPreset is null) _preferredReadOnly = ReadOnlyCheck.IsChecked == true;
+        UpdatePlan();
+    }
 
     private void LumenChanged(object sender, RoutedEventArgs e)
     {
         if (!_ready || _updating) return;
-        if (IsLumen && (_savedMode != RenderingMode.DirectX12 || SelectedMode != RenderingMode.DirectX12))
+        bool rejected = IsLumen && (_savedMode != RenderingMode.DirectX12 || SelectedMode != RenderingMode.DirectX12);
+        if (rejected)
         {
             _updating = true;
             LumenFixCheck.IsChecked = false;
             _updating = false;
-            Notify("Apply DirectX 12 first, then enable Lumen Fix. The fix cannot be combined with a renderer change.", true);
         }
         UpdateAvailability();
         UpdatePlan();
+        if (rejected) Notify("Apply DirectX 12 first. Lumen Fix cannot be combined with a renderer change.", true);
     }
 
     private void Navigate(object sender, RoutedEventArgs e)
     {
         if (!_ready || sender is not RadioButton button) return;
-        string page = button.Tag?.ToString() ?? "Graphics";
-        GraphicsPage.Visibility = page == "Graphics" ? Visibility.Visible : Visibility.Collapsed;
-        ChangesPage.Visibility = page == "Changes" ? Visibility.Visible : Visibility.Collapsed;
-        RecoveryPage.Visibility = page == "Recovery" ? Visibility.Visible : Visibility.Collapsed;
-        PageTitle.Text = page == "Recovery" ? "File & recovery" : page;
-        PageSubtitle.Text = page switch
-        {
-            "Changes" => "Review before applying",
-            "Recovery" => "Configuration, protection and backups",
-            _ => "Rendering and visual quality"
-        };
+        SwitchPage(button);
+        OptimizerFooter.Visibility = Show(button == OptimizerNav);
+        Footer.Visibility = Show(button != OptimizerNav);
+        HeaderRefreshButton.Visibility = Show(button != AppearanceNav);
+        HeaderRefreshButton.ToolTip = button == OptimizerNav ? "Scan Windows and NVIDIA settings" : "Reload saved settings";
+        System.Windows.Automation.AutomationProperties.SetName(HeaderRefreshButton, (string)HeaderRefreshButton.ToolTip);
+        PageTitle.Text = button == ChangesNav ? "Changes" : button.Content.ToString();
+        if (button == ChangesNav) ChangesScroll.ScrollToTop();
+        if (button == OptimizerNav) UpdateOptimizerButtons();
     }
 
-    private void SearchChanged(object sender, TextChangedEventArgs e)
+    private static Visibility Show(bool visible) => visible ? Visibility.Visible : Visibility.Collapsed;
+
+    private void ConnectionClick(object sender, RoutedEventArgs e) => RecoveryNav.IsChecked = true;
+    private void BackToGraphics(object sender, RoutedEventArgs e) => GraphicsNav.IsChecked = true;
+    private void SearchChanged(object sender, TextChangedEventArgs e) => FilterQuality(true);
+    private void QualityFilterChanged(object sender, RoutedEventArgs e) => FilterQuality(true);
+
+    private void FilterQuality(bool resetPosition = false)
     {
         if (!_ready) return;
-        _view.Refresh();
-        NoResultsText.Visibility = _view.IsEmpty ? Visibility.Visible : Visibility.Collapsed;
+        if (resetPosition || ChangedQuality.IsChecked == true) _view.Refresh();
+        if (resetPosition) QualityScroll.ScrollToTop();
+        ClearSearch.Visibility = Show(SearchBox.Text.Length != 0);
+        SearchPlaceholder.Visibility = Show(SearchBox.Text.Length == 0);
+        NoResultsText.Visibility = Show(_view.IsEmpty);
+        NoResultsText.Text = ChangedQuality.IsChecked == true && SearchBox.Text.Length == 0
+            ? "No quality settings have changed." : "No matching quality settings.";
+        int count = SettingsList.Items.Count;
+        QualitySummary.Text = IsLumen ? "Showing Lumen Fix values. Manual edits are paused." :
+            SelectedMode == RenderingMode.Performance ? "Performance mode excludes full DX12 lighting controls." :
+            $"{count} quality setting{(count == 1 ? "" : "s")}";
+    }
+
+    private void ClearSearchClick(object sender, RoutedEventArgs e)
+    {
+        SearchBox.Clear();
+        SearchBox.Focus();
+    }
+
+    private void WindowKeyDown(object sender, KeyEventArgs e)
+    {
+        if (_optimizerBusy) return;
+        if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            QualityNav.IsChecked = true;
+            SearchBox.Focus();
+            SearchBox.SelectAll();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape && SearchBox.IsKeyboardFocused && SearchBox.Text.Length > 0)
+        {
+            SearchBox.Clear();
+            e.Handled = true;
+        }
     }
 
     private void ApplyClick(object sender, RoutedEventArgs e)
     {
-        if (!HasChanges) return;
+        if (!_fileLoaded || !HasChanges || (!SelectedMode.HasValue && _plan.Count > 0)) return;
         try
         {
             if (_ini.IsFortniteRunning())
@@ -299,25 +435,30 @@ public partial class MainWindow : Window
             }
             if (IsLumen && _ini.ReadRenderingMode(_configPath) != RenderingMode.DirectX12)
                 throw new InvalidOperationException("Apply DirectX 12 before using Lumen Fix.");
-            bool photo = !IsLumen && SelectedMode != RenderingMode.Performance && _settings.All(s => s.Value == 5);
+            bool photo = !IsLumen && _protectedPreset?.RequiresWarning == true && _plan.Count > 0;
             if (photo && !Confirm("Photography is for screenshots only. Certain outfits can cause severe graphical glitches and major performance drops.\n\nApply these values?", "Photography")) return;
+            if (photo && _ini.IsFortniteRunning()) throw new InvalidOperationException("Close Fortnite before applying, then try again.");
+            if (_ini.IsReadOnly(_configPath) != _baselineReadOnly)
+                throw new InvalidOperationException("File protection changed outside the app. Reload it before applying.");
             bool rendererChanged = _plan.Any(c => c.Section == IniSettingsService.RendererSection);
-            string backup = _ini.ApplyChanges(_configPath, _plan, ReadOnlyCheck.IsChecked == true, _fingerprint);
-            LoadFile();
-            Notify(rendererChanged ? "Saved and backed up. Restart Fortnite to use the new renderer." : "Settings saved. Backup created.");
+            string backup = _ini.ApplyChanges(_configPath, _plan, TargetReadOnly, _fingerprint);
+            if (!LoadFile(preservePreference: true)) return;
+            Notify("Settings saved. Backup created." + (_baselineReadOnly ? " Read Only is on." : "") +
+                (rendererChanged ? " Restart Fortnite to use the new renderer." : ""));
             OperationText.ToolTip = backup;
         }
         catch (Exception ex) { Notify(ex.Message, true); }
     }
 
-    private bool CanDiscard() => !HasChanges || Confirm("Discard your pending changes?", "Unsaved changes");
+    private bool CanDiscard() => !HasUserEdits || Confirm("Discard your pending changes?", "Unsaved changes");
 
     private void RefreshClick(object sender, RoutedEventArgs e)
     {
-        if (CanDiscard()) { LoadFile(); Notify("Reloaded from file."); }
+        if (OptimizerNav.IsChecked == true) { OptimizerScanClick(sender, e); return; }
+        if (CanDiscard() && LoadFile()) Notify("Reloaded from file.");
     }
 
-    private void DiscardClick(object sender, RoutedEventArgs e) { LoadFile(); Notify("Pending changes discarded."); }
+    private void DiscardClick(object sender, RoutedEventArgs e) { if (LoadFile()) Notify("Pending edits discarded."); }
 
     private void ChooseFileClick(object sender, RoutedEventArgs e)
     {
@@ -337,7 +478,7 @@ public partial class MainWindow : Window
     {
         if (!CanDiscard()) return;
         _configPath = _ini.DefaultConfigPath;
-        LoadFile();
+        if (!LoadFile()) return;
         Notify(File.Exists(_configPath) ? "Fortnite configuration found." : "Launch Fortnite once or choose its configuration file.", !File.Exists(_configPath));
     }
 
@@ -347,27 +488,15 @@ public partial class MainWindow : Window
         catch (Exception ex) { Notify(ex.Message, true); }
     }
 
-    private void RestoreClick(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            if (_ini.IsFortniteRunning()) { Notify("Close Fortnite before restoring a backup.", true); return; }
-            if (!Confirm("Restore the latest full backup? This replaces the current INI, discards pending changes and removes read-only protection.", "Restore backup")) return;
-            _ini.RestoreLatestBackup(_configPath);
-            LoadFile();
-            Notify("Backup restored. File is unlocked.");
-        }
-        catch (Exception ex) { Notify(ex.Message, true); }
-    }
-
     private void UnlockClick(object sender, RoutedEventArgs e)
     {
         try
         {
-            if (_ini.Fingerprint(_configPath) != _fingerprint) throw new InvalidOperationException("The file changed outside the app. Reload it first.");
-            _ini.SetReadOnly(_configPath, false);
+            if (_protectedPreset is not null || _baselineProtected) throw new InvalidOperationException("Apply a different quality preset before unlocking.");
+            if (_ini.IsFortniteRunning()) throw new InvalidOperationException("Close Fortnite before unlocking the file.");
+            _ini.Unlock(_configPath, _fingerprint);
             _baselineReadOnly = false;
-            ReadOnlyCheck.IsChecked = false;
+            _preferredReadOnly = false;
             RefreshFileState();
             UpdatePlan();
             Notify("File unlocked. Fortnite can save settings again.");
@@ -383,72 +512,23 @@ public partial class MainWindow : Window
 
     private void HelpClick(object sender, RoutedEventArgs e)
     {
-        try { Process.Start(new ProcessStartInfo("https://www.epicgames.com/help/en-US/c-202300000001636/c-202300000001719/a202300000013484") { UseShellExecute = true }); }
+        try { Process.Start(new ProcessStartInfo("https://www.epicgames.com/help/c-34254770/c-Trending_0/a22616652?lang=en-US") { UseShellExecute = true }); }
         catch (Exception ex) { Notify(ex.Message, true); }
     }
 
-    private void ThemeChanged(object sender, SelectionChangedEventArgs e)
+    private void OnClosing(object? sender, CancelEventArgs e)
     {
-        if (!_ready) return;
-        ApplyTheme();
-        if (!_persistPreferences) return;
-        try
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(_themePath)!);
-            File.WriteAllText(_themePath, ThemeBox.SelectedIndex.ToString());
-        }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        if (_optimizerBusy) { e.Cancel = true; OptimizerStatus.Text = "Wait for the current optimizer operation to finish."; return; }
+        if (!CanDiscard()) e.Cancel = true;
     }
 
-    private void ApplyTheme()
-    {
-        if (!_ready) return;
-        var theme = ThemeBox.SelectedIndex switch { 1 => ThemeMode.Light, 2 => ThemeMode.Dark, _ => ThemeMode.System };
-        if (Application.Current.ThemeMode != theme) Application.Current.ThemeMode = theme;
-        bool dark = ThemeBox.SelectedIndex == 2 || ThemeBox.SelectedIndex == 0 && IsSystemDark();
-        void Brush(string key, string light, string night) =>
-            Application.Current.Resources[key] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(dark ? night : light));
-        Brush("TextPrimaryBrush", "#202020", "#F4F4F4");
-        Brush("TextSecondaryBrush", "#616161", "#BCBCBC");
-        Brush("CardBrush", "#BFFFFFFF", "#95333333");
-        Brush("StrokeBrush", "#18000000", "#16FFFFFF");
-        Brush("FooterBrush", "#F5F8F8F8", "#F52B2B2B");
-        Brush("SelectedBrush", "#12000000", "#15FFFFFF");
-        Brush("WarningBrush", "#815300", "#F2C779");
-        Brush("SuccessBrush", "#126D3C", "#8ADCB0");
-        if (SystemParameters.HighContrast)
-        {
-            Application.Current.Resources["TextPrimaryBrush"] = SystemColors.WindowTextBrush;
-            Application.Current.Resources["TextSecondaryBrush"] = SystemColors.WindowTextBrush;
-            Application.Current.Resources["CardBrush"] = SystemColors.WindowBrush;
-            Application.Current.Resources["FooterBrush"] = SystemColors.WindowBrush;
-            Application.Current.Resources["StrokeBrush"] = SystemColors.WindowTextBrush;
-            Application.Current.Resources["SelectedBrush"] = SystemColors.ControlBrush;
-            Application.Current.Resources["WarningBrush"] = SystemColors.WindowTextBrush;
-            Application.Current.Resources["SuccessBrush"] = SystemColors.WindowTextBrush;
-        }
-        bool mica = !SystemParameters.HighContrast && MicaService.Apply(this, dark);
-        if (!mica) Background = SystemParameters.HighContrast ? SystemColors.WindowBrush :
-            new SolidColorBrush(dark ? Color.FromRgb(32, 32, 32) : Color.FromRgb(243, 243, 243));
-        if (_baseline.Count > 0) RefreshFileState();
-    }
-
-    private static bool IsSystemDark()
-    {
-        using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
-        return key?.GetValue("AppsUseLightTheme") is int value && value == 0;
-    }
-
-    private void OnClosing(object? sender, CancelEventArgs e) { if (!CanDiscard()) e.Cancel = true; }
-
-    private bool Confirm(string message, string title) =>
-        MessageBox.Show(this, message, title, MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes;
+    private bool Confirm(string message, string title) => _confirm?.Invoke(message, title) ??
+        MessageBox.Show(this, message, title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
 
     private void Notify(string message, bool error = false)
     {
         OperationText.Text = message;
-        OperationText.Foreground = (Brush)FindResource(error ? "WarningBrush" : "SuccessBrush");
+        OperationText.SetResourceReference(TextBlock.ForegroundProperty, error ? "WarningBrush" : "SuccessBrush");
         OperationText.Visibility = Visibility.Visible;
         OperationText.ToolTip = message;
     }
